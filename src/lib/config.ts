@@ -18,11 +18,25 @@ const envSchema = z
     JWT_EXPIRES_IN: z.string().default("15m"),
     REFRESH_TOKEN_EXPIRES_IN: z.string().default("7d"),
 
-    // OpenAI (necessary from week 4)
-    OPENAI_API_KEY: z.string().optional(),
+    // Redis: the store of the job queues (week 2 day 3).
+    REDIS_URL: z.string().default("redis://127.0.0.1:6389"),
+    // Each queue name starts with this prefix. Tests use their own prefix, so they never touch dev jobs.
+    QUEUE_PREFIX: z.string().default("docuchat"),
+    // The first retry waits this long; each next retry waits 2x longer (exponential backoff).
+    QUEUE_BACKOFF_MS: z.coerce.number().int().positive().default(2000),
+    // "true": the API process also runs the workers (simple, for development).
+    // "false": run them as a separate process with "npm run worker" (production).
+    RUN_WORKERS_IN_API: z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((v) => v === "true"),
 
-    // Redis (necessary from week 3)
-    REDIS_URL: z.string().optional(),
+    // External APIs (week 2 day 4). OpenAI is necessary from week 4.
+    OPENAI_API_KEY: z.string().optional(),
+    OPENAI_BASE_URL: z.url().default("https://api.openai.com/v1"),
+
+    // Webhooks: the shared secret for the HMAC signature (at least 32 characters).
+    WEBHOOK_SECRET: z.string().min(32, "WEBHOOK_SECRET must be at least 32 characters").optional(),
   })
   .refine((env) => env.JWT_ACCESS_SECRET !== env.JWT_REFRESH_SECRET, {
     // With the same secret, a refresh token could pass as an access token.

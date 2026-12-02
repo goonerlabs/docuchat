@@ -15,6 +15,7 @@ describe("GET /health", () => {
   it("answers 404 with JSON for an unknown route", async () => {
     const res = await request(app).get("/nothing-here");
     expect(res.status).toBe(404);
-    expect(res.body.code).toBe("NOT_FOUND");
+    expect(res.body.success).toBe(false);
+    expect(res.body.error.code).toBe("NOT_FOUND");
   });
 });

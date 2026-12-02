@@ -4,16 +4,17 @@ import { config } from "./config.js";
 
 export interface TokenPayload {
   sub: string; // User ID
-  role: string; // "user" or "admin"
   tier: string; // "free", "pro" or "enterprise"
+  // No roles in the token: the permissions come from the database on each request,
+  // so a revoked role stops at once, not when the token expires.
   type: "access" | "refresh";
 }
 
-type TokenUser = { id: string; role: string; tier: string };
+type TokenUser = { id: string; tier: string };
 
 export function generateAccessToken(user: TokenUser): string {
   return jwt.sign(
-    { sub: user.id, role: user.role, tier: user.tier, type: "access" },
+    { sub: user.id, tier: user.tier, type: "access" },
     config.JWT_ACCESS_SECRET,
     { expiresIn: config.JWT_EXPIRES_IN as SignOptions["expiresIn"] },
   );
@@ -21,7 +22,7 @@ export function generateAccessToken(user: TokenUser): string {
 
 export function generateRefreshToken(user: TokenUser): string {
   return jwt.sign(
-    { sub: user.id, role: user.role, tier: user.tier, type: "refresh" },
+    { sub: user.id, tier: user.tier, type: "refresh" },
     config.JWT_REFRESH_SECRET,
     {
       expiresIn: config.REFRESH_TOKEN_EXPIRES_IN as SignOptions["expiresIn"],

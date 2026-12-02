@@ -73,3 +73,113 @@ Short answers to the defense questions of each lesson, in my own words.
 **A listener throws.** For an async listener, the rejected promise is unhandled and can stop the process. Each listener here runs in the `safeListener` wrapper, which catches the error and logs it.
 
 **Events or a queue?** An event: under a second, and it is acceptable if it fails. A queue (BullMQ): slow work, or work that must retry, like a 100-page PDF or embeddings.
+
+## Week 2, day 4: API design, validation and documentation
+
+**Why plural nouns (`/documents`)?** The URL names the collection; the HTTP method names the action. `/documents/:id` is one item of that collection. A client can guess each route without the docs.
+
+**Why PATCH and not PUT?** PATCH changes only the fields that I send. PUT replaces the whole resource, so a client that forgets one field deletes it.
+
+**400 or 422?** 400 = the request is broken (bad JSON, a missing field, a bad ID). 422 = the JSON is correct, but a business rule says no (a conversation about a document that does not exist, a role that does not exist).
+
+**Why validate in a middleware, not in the controller?** One place, the same for each route, and it runs before any business code. When the controller runs, the input is clean, so the controller has no checks.
+
+**Why `z.coerce.number()` for query values?** A query value is always a string: `?page=2` gives `"2"`. `z.number()` refuses `"2"`. Coerce changes it to `2` first.
+
+**Why write the validated data back to `req`?** `.trim()`, `.toLowerCase()`, `.default()` and coerce make NEW values. Without the write-back, the controller gets the raw input and the transforms do nothing. (Express 5 trap: `req.query` has no setter, so I use `Object.defineProperty`.)
+
+**Why URL versioning?** I can see the version in the browser, in curl and in the logs. A breaking change goes to `/api/v2`, and v1 stays for the old clients until a sunset date (headers `Deprecation` and `Sunset`, then 410 Gone).
+
+**Zod and Swagger out of sync?** Then the docs lie. `tests/docs.test.ts` fails when a route has no documented path. The full repair is to generate OpenAPI from Zod (`zod-to-openapi`).
+
+## Week 2, day 5: error handling and testing
+
+**Operational vs programming error.** Operational = expected and handled (wrong password, not found, rate limit): it has a status and a code, a `warn` log, and its message goes to the client. Programming = a bug (TypeError, a bad query): an `error` log with the stack, and the client gets only "An unexpected error occurred".
+
+**Why four parameters in the error handler?** Express knows an error handler only by its four parameters `(err, req, res, next)`. With three, Express treats it as a normal middleware and never sends errors to it.
+
+**Why a generic 500 message?** The real message can show table names, file paths or SQL. That helps an attacker and does not help the user.
+
+**Why mock the database in unit tests?** A unit test checks the LOGIC. With a mock, a red test means the logic is wrong, not that the database is down. It also runs in milliseconds.
+
+**Why low bcrypt rounds in tests?** bcrypt is slow on purpose. Hundreds of hashes at 12 rounds make the suite take minutes. (My integration tests register through the real route, so they use the app's 12 rounds. The full suite takes about 70 seconds on this small server; a TEST-only round count is a good next step.)
+
+**Why separate `app.ts` and `server.ts`?** Supertest imports `app` and sends requests in the same process: no port, no running server. `server.ts` only calls `listen` and handles the shutdown.
+
+**Why `npm ci` in CI?** It installs exactly the lockfile and never changes it. `npm install` can pick other versions, and then CI tests code that nobody has on a laptop.
+
+**Why integration tests matter more for backend bugs?** Most bugs are in the wiring: the middleware order, a schema that does not match the route, a wrong status. Only a real request through the real stack finds them. (Example: the webhook race test found a real bug in the receipt insert.)
+
+## Week 3, day 1: RBAC
+
+**Why roles AND permissions, not only roles?** A route asks for ONE permission (`documents:delete`), not a list of roles. A new role is a new row with its permissions; no route changes.
+
+**Why join tables, not `roles: String[]` on the user?** I can query them ("all admins" is a JOIN), they carry metadata (`assignedBy`, `assignedAt`) for the audit, and a deleted role is removed from the users by the cascade.
+
+**Why keep the tier apart from the roles?** Two different questions. Role = WHAT you may do. Tier = HOW MUCH (5 documents for free, 50 for pro). A free member and a pro member have the same permissions.
+
+**Why 404 and not 403 for another user's document?** 403 says "this ID exists, but not for you". 404 says nothing. The test checks that the two answers are identical.
+
+**Why log role changes?** A wrong role assignment can leak data. The audit row says who gave which role to whom, and when.
+
+**Where to cache the permissions?** In Redis, per user, with a short TTL, and deleted when a role changes (week 4, caching). Today it is one query per request.
+
+**A role is deleted?** The `UserRole` rows go with it (cascade). The users lose its permissions at the next request, because the JWT has no roles in it.
+
+**My change: no role in the JWT.** A token lives 15 minutes. With the role inside it, a revoked admin stays admin for up to 15 minutes. The permissions come from the database on each request, so a revoke stops at once (a test checks it with the same token).
+
+## Week 3, day 2: multi-entity business logic
+
+**What is an aggregate root?** The entity that owns a group: Document owns its chunks, Conversation owns its messages. Each change to the group goes through the root, so its service holds the rules. That is why there is no ChunkService.
+
+**Why `Promise.all` for the list and the count?** Two independent queries: run together, the request waits for the slower one, not for both one after the other.
+
+**Cursor or offset pagination?** Offset (`skip/take`) allows "page 5" and is simple. It can skip or repeat a row when rows are added while you page. A cursor ("20 after this ID") is stable and fast on big tables: for an infinite feed.
+
+**Why no external API call inside a transaction?** The transaction holds a database connection and its locks for the whole call. A 3-second API call blocks other queries for 3 seconds. Do the slow call first, then write in a short transaction.
+
+**Soft delete vs hard delete.** Soft = set `deletedAt`; the row stays, every query hides it, restore is possible, the audit has it. Hard = the row is gone. Soft is for users; hard is for a cleanup job later (for example after 30 days).
+
+**Why soft-delete the document but not the chunks?** Every chunk query goes through the document and checks `deletedAt`. A restore then brings back the chunks with no work. The cascade deletes them only at a hard delete.
+
+**The usage log fails inside the `sendMessage` transaction?** Everything rolls back: no message, no `updatedAt` change. The test makes the log fail with a database trigger and checks that no message is left.
+
+**Why events for the audit log?** The service does its one job. The log is a side effect: a failed log write does not fail the upload, and a new side effect is a new listener.
+
+## Week 3, day 3: queues
+
+**Why a queue and not the request handler?** Processing can take minutes. The user gets 202 at once; a worker does the work, and a crash does not lose it.
+
+**Why Redis and not an in-memory queue?** Memory is gone when the process stops. Redis keeps the jobs through a restart, and several worker processes can share one queue.
+
+**Why exponential backoff?** If the database is overloaded, a fast retry makes it worse. 2 s, 4 s, 8 s gives the system time to recover.
+
+**What makes a job idempotent?** Two runs give the same result as one. The worker deletes the old chunks first, in the same transaction, and a unique index on `(documentId, index)` blocks copies. The job ID is the document ID, so two adds make one job.
+
+**Why "failed" only on the last attempt?** Before that, BullMQ retries. The user must not see "failed" for a document that will be ready in 4 seconds. A permanent error (`UnrecoverableError`) is the exception: it stops at once.
+
+**What is a dead letter queue?** A holding area for jobs that failed on every attempt. I look at them in Bull Board, repair the cause, and retry or close them.
+
+**Why 202 and not 201?** 201 means "created and ready". The document exists, but it is not processed: 202 = accepted, the work continues. The `Location` header points to the status URL.
+
+**When a separate worker process?** In production. Heavy work then cannot slow the API, and I scale the two apart. `RUN_WORKERS_IN_API=false` + `npm run start:worker`.
+
+## Week 3, day 4: external API integration
+
+**Why one Axios instance per service?** Each service has its own base URL, auth header, timeout and rate-limit header. A global instance would mix them.
+
+**Why a timeout on every call?** Without one, a hung connection blocks a worker for ever. The timeout fits the call: 2 s for a health check, 30 s for an AI answer.
+
+**Why retry 429 and 503, not 400 and 401?** 429 and 5xx are temporary: the same request can succeed later. 400 and 401 are our mistake: the same request fails again, costs money and uses the rate limit. For 429 I wait for `Retry-After`.
+
+**What does a circuit breaker add to retries?** Retries help with one failed call. When the service is down, each request still waits for the timeout and every retry. The breaker opens after many failures and answers at once (503) with no call, then tests one call after 30 s.
+
+**Why the raw body for the signature?** The HMAC is over the exact bytes. Parsed and printed again, the JSON can have other spaces or key order, so the hash changes. A test sends the same JSON with other spaces to prove it.
+
+**Why `timingSafeEqual` and not `===`?** `===` stops at the first different byte, so the time leaks how many bytes were right. `timingSafeEqual` always takes the same time.
+
+**Why answer 202 fast?** A provider that waits too long thinks the delivery failed and sends it again.
+
+**Why `processedAt` only after success?** A failed run leaves it null, so a retry does the work again. If I set it first, a failure would mark an event done that never happened.
+
+**My change: a queue for the webhook work.** After the 202 the provider will NOT send again. If the work ran in the request and failed, the event would be lost. The job in Redis survives a crash and retries.

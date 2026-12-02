@@ -17,7 +17,7 @@ async function registerAndLogin() {
     .post("/api/v1/auth/login")
     .set("User-Agent", "vitest")
     .send({ email: user.email, password: user.password });
-  return { userId: reg.body.user.id as string, ...login.body } as {
+  return { userId: reg.body.data.id as string, ...login.body.data } as {
     userId: string;
     accessToken: string;
     refreshToken: string;
@@ -32,7 +32,8 @@ describe("register", () => {
     const res = await request(app).post("/api/v1/auth/register").send(user);
 
     expect(res.status).toBe(201);
-    expect(res.body.user).toMatchObject({ email: user.email, name: user.name, role: "user", tier: "free" });
+    expect(res.body.success).toBe(true);
+    expect(res.body.data).toMatchObject({ email: user.email, name: user.name, roles: ["member"], tier: "free" });
     expect(JSON.stringify(res.body)).not.toContain("passwordHash");
 
     const row = await prisma.user.findUnique({ where: { email: user.email } });
@@ -45,27 +46,46 @@ describe("register", () => {
       .post("/api/v1/auth/register")
       .send({ ...user, email: "  MiXed@Example.COM " });
     expect(res.status).toBe(201);
-    expect(res.body.user.email).toBe("mixed@example.com");
+    expect(res.body.data.email).toBe("mixed@example.com");
   });
 
   it("refuses an email that is already registered (409)", async () => {
     await request(app).post("/api/v1/auth/register").send(user);
     const res = await request(app).post("/api/v1/auth/register").send(user);
     expect(res.status).toBe(409);
-    expect(res.body.code).toBe("EMAIL_TAKEN");
+    expect(res.body.error.code).toBe("EMAIL_TAKEN");
   });
 
-  it("refuses bad input (400) with the field errors", async () => {
+  it("refuses bad input (400) with ALL the field errors in one answer", async () => {
     const res = await request(app)
       .post("/api/v1/auth/register")
       .send({ name: "", email: "not-an-email", password: "short" });
     expect(res.status).toBe(400);
-    expect(Object.keys(res.body.details).sort()).toEqual(["email", "name", "password"]);
+    expect(res.body.success).toBe(false);
+    expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    const fields = new Set((res.body.error.details as { field: string }[]).map((d) => d.field));
+    expect([...fields].sort()).toEqual(["email", "name", "password"]);
+  });
+
+  it("refuses a password with no uppercase letter or no number", async () => {
+    const res = await request(app)
+      .post("/api/v1/auth/register")
+      .send({ ...user, password: "alllowercase" });
+    expect(res.status).toBe(400);
+    const messages = (res.body.error.details as { message: string }[]).map((d) => d.message);
+    expect(messages).toContain("Must contain an uppercase letter");
+    expect(messages).toContain("Must contain a number");
+  });
+
+  it("gives the new user the default role (member) in the database", async () => {
+    const res = await request(app).post("/api/v1/auth/register").send(user);
+    const roles = await prisma.userRole.findMany({ where: { userId: res.body.data.id }, include: { role: true } });
+    expect(roles.map((r) => r.role.name)).toEqual(["member"]);
   });
 
   it("runs the listeners: a sign-up log and a welcome conversation", async () => {
     const res = await request(app).post("/api/v1/auth/register").send(user);
-    const userId = res.body.user.id as string;
+    const userId = res.body.data.id as string;
 
     const logs = await waitFor(() => usageLogRepository.findByUser(userId), (l) => l.length >= 1);
     const conversations = await waitFor(
@@ -114,7 +134,7 @@ describe("login", () => {
     expect(unknown.status).toBe(401);
     expect(wrong.status).toBe(401);
     expect(unknown.body).toEqual(wrong.body);
-    expect(wrong.body.error).toBe("Invalid credentials");
+    expect(wrong.body.error.message).toBe("Invalid credentials");
   });
 
   it("refuses an inactive user", async () => {
@@ -136,7 +156,7 @@ describe("login", () => {
     ]);
     expect(a.status).toBe(200);
     expect(b.status).toBe(200);
-    expect(a.body.refreshToken).not.toBe(b.body.refreshToken);
+    expect(a.body.data.refreshToken).not.toBe(b.body.data.refreshToken);
   });
 
   it("runs the login listener: an audit log with the device", async () => {
@@ -157,25 +177,28 @@ describe("protected routes", () => {
       .get("/api/v1/users/me")
       .set("Authorization", `Bearer ${session.accessToken}`);
     expect(res.status).toBe(200);
-    expect(res.body.user.email).toBe(user.email);
+    expect(res.body.data.email).toBe(user.email);
+    expect(res.body.data.roles).toEqual(["member"]);
+    expect(res.body.data.permissions).toContain("documents:create");
+    expect(res.body.data.permissions).not.toContain("documents:delete");
   });
 
   it("answers 401 with no token", async () => {
     const res = await request(app).get("/api/v1/users/me");
     expect(res.status).toBe(401);
-    expect(res.body.error).toBe("No token provided");
+    expect(res.body.error.message).toBe("No token provided");
   });
 
   it("answers 401 'Token expired' for an expired token", async () => {
     const session = await registerAndLogin();
     const expired = jwt.sign(
-      { sub: session.userId, role: "user", tier: "free", type: "access" },
+      { sub: session.userId, tier: "free", type: "access" },
       config.JWT_ACCESS_SECRET,
       { expiresIn: -10 },
     );
     const res = await request(app).get("/api/v1/users/me").set("Authorization", `Bearer ${expired}`);
     expect(res.status).toBe(401);
-    expect(res.body.error).toBe("Token expired");
+    expect(res.body.error.message).toBe("Token expired");
   });
 
   it("refuses a refresh token used as an access token", async () => {
@@ -190,13 +213,13 @@ describe("protected routes", () => {
     const session = await registerAndLogin();
     const [header, , signature] = session.accessToken.split(".");
     const payload = Buffer.from(
-      JSON.stringify({ sub: session.userId, role: "admin", tier: "free", type: "access" }),
+      JSON.stringify({ sub: session.userId, tier: "enterprise", type: "access" }),
     ).toString("base64url");
     const res = await request(app)
       .get("/api/v1/admin/users")
       .set("Authorization", `Bearer ${header}.${payload}.${signature}`);
     expect(res.status).toBe(401);
-    expect(res.body.error).toBe("Invalid token");
+    expect(res.body.error.message).toBe("Invalid token");
   });
 
   it("answers 403 on an admin route for a normal user, and 200 for an admin", async () => {
@@ -206,15 +229,15 @@ describe("protected routes", () => {
       .set("Authorization", `Bearer ${session.accessToken}`);
     expect(asUser.status).toBe(403);
 
-    await prisma.user.update({ where: { id: session.userId }, data: { role: "admin" } });
-    const login = await request(app)
-      .post("/api/v1/auth/login")
-      .send({ email: user.email, password: user.password });
+    // The permissions come from the database on EACH request: the SAME token works after the change.
+    const admin = await prisma.role.findUniqueOrThrow({ where: { name: "admin" } });
+    await prisma.userRole.create({ data: { userId: session.userId, roleId: admin.id } });
     const asAdmin = await request(app)
       .get("/api/v1/admin/users")
-      .set("Authorization", `Bearer ${login.body.accessToken}`);
+      .set("Authorization", `Bearer ${session.accessToken}`);
     expect(asAdmin.status).toBe(200);
-    expect(asAdmin.body.users).toHaveLength(1);
+    expect(asAdmin.body.data).toHaveLength(1);
+    expect(asAdmin.body.data[0].roles).toEqual(["admin", "member"]);
     expect(JSON.stringify(asAdmin.body)).not.toContain("passwordHash");
   });
 });
@@ -227,16 +250,16 @@ describe("refresh", () => {
       .post("/api/v1/auth/refresh")
       .send({ refreshToken: session.refreshToken });
     expect(first.status).toBe(200);
-    expect(first.body.refreshToken).not.toBe(session.refreshToken);
+    expect(first.body.data.refreshToken).not.toBe(session.refreshToken);
 
     const me = await request(app)
       .get("/api/v1/users/me")
-      .set("Authorization", `Bearer ${first.body.accessToken}`);
+      .set("Authorization", `Bearer ${first.body.data.accessToken}`);
     expect(me.status).toBe(200);
 
     const rows = await prisma.refreshToken.findMany({ where: { userId: session.userId } });
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.token).toBe(hashToken(first.body.refreshToken));
+    expect(rows[0]?.token).toBe(hashToken(first.body.data.refreshToken));
   });
 
   it("ends all sessions of the user when an old refresh token is used again", async () => {
@@ -253,7 +276,7 @@ describe("refresh", () => {
     // The new token from the first refresh is stopped too.
     const afterReuse = await request(app)
       .post("/api/v1/auth/refresh")
-      .send({ refreshToken: first.body.refreshToken });
+      .send({ refreshToken: first.body.data.refreshToken });
     expect(afterReuse.status).toBe(401);
     expect(await prisma.refreshToken.count({ where: { userId: session.userId } })).toBe(0);
   });
@@ -287,7 +310,7 @@ describe("logout", () => {
       .post("/api/v1/auth/logout")
       .send({ refreshToken: session.refreshToken });
     expect(out.status).toBe(200);
-    expect(out.body.message).toBe("Logged out");
+    expect(out.body.data.message).toBe("Logged out");
     expect(await prisma.refreshToken.count({ where: { userId: session.userId } })).toBe(0);
 
     const res = await request(app)
@@ -316,12 +339,12 @@ describe("the full flow", () => {
     const refreshed = await request(app)
       .post("/api/v1/auth/refresh")
       .send({ refreshToken: session.refreshToken });
-    expect((await request(app).get("/api/v1/users/me").set(auth(refreshed.body.accessToken))).status).toBe(200);
+    expect((await request(app).get("/api/v1/users/me").set(auth(refreshed.body.data.accessToken))).status).toBe(200);
 
-    await request(app).post("/api/v1/auth/logout").send({ refreshToken: refreshed.body.refreshToken });
+    await request(app).post("/api/v1/auth/logout").send({ refreshToken: refreshed.body.data.refreshToken });
     const afterLogout = await request(app)
       .post("/api/v1/auth/refresh")
-      .send({ refreshToken: refreshed.body.refreshToken });
+      .send({ refreshToken: refreshed.body.data.refreshToken });
     expect(afterLogout.status).toBe(401);
   });
 });

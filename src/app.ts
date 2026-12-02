@@ -1,23 +1,32 @@
 import cors from "cors";
 import express from "express";
 import helmet from "helmet";
+import swaggerUi from "swagger-ui-express";
 
-// This import runs the file, and the file registers the listeners on appEvents.
+// These imports run the files, and the files register the listeners on appEvents.
 import "./events/auth.events.js";
+import "./events/admin.events.js";
+import "./events/document.events.js";
 
+import { createBullBoardRouter } from "./config/bull-board.js";
+import { swaggerSpec } from "./config/swagger.js";
 import { config } from "./lib/config.js";
 import { logger } from "./lib/logger.js";
-import { errorHandler } from "./middleware/error-handler.js";
+import { authenticate } from "./middleware/authenticate.js";
+import { requirePermission } from "./middleware/authorize.js";
+import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
 import { adminRoutes } from "./routes/admin.routes.js";
 import { authRoutes } from "./routes/auth.routes.js";
+import { conversationRoutes } from "./routes/conversation.routes.js";
+import { documentRoutes } from "./routes/document.routes.js";
 import { userRoutes } from "./routes/user.routes.js";
+import { webhookRoutes } from "./routes/webhook.routes.js";
 
 const app = express();
 
 // === MIDDLEWARE (runs on each request). The order is important. ===
 app.use(helmet()); // Security headers
 app.use(cors()); // Cross-origin requests
-app.use(express.json({ limit: "100kb" })); // Parse JSON request bodies
 
 // === REQUEST LOGGING (before the routes, so each request is in the log) ===
 app.use((req, _res, next) => {
@@ -25,21 +34,44 @@ app.use((req, _res, next) => {
   next();
 });
 
-// === HEALTH CHECK (public) ===
+// === WEBHOOKS: RAW body, BEFORE express.json() ===
+// The signature is over the original bytes. express.json() would parse them and lose them.
+// (The lesson mounts the signature check BEFORE express.raw(): then there is no raw body to check.)
+app.use("/webhooks", express.raw({ type: "application/json", limit: "1mb" }), webhookRoutes);
+
+// === JSON for all other routes ===
+// 1.5 MB: a document body can be up to 1 000 000 characters of text.
+app.use(express.json({ limit: "1.5mb" }));
+
+// === HEALTH CHECK (public, not versioned) ===
 app.get("/health", (_req, res) => {
   res.json({ status: "ok", timestamp: new Date().toISOString(), environment: config.NODE_ENV });
 });
 
-// === ROUTES ===
+// === API DOCUMENTATION ===
+app.get("/api-docs.json", (_req, res) => {
+  res.json(swaggerSpec); // the raw spec, for code generators and Postman
+});
+app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));
+
+// === QUEUE DASHBOARD ===
+// Development: open, for easy debugging. Other environments: admins only.
+if (config.NODE_ENV === "development") {
+  app.use("/admin/queues", createBullBoardRouter("/admin/queues"));
+} else if (config.NODE_ENV === "production") {
+  app.use("/admin/queues", authenticate, requirePermission("roles:manage"), createBullBoardRouter("/admin/queues"));
+}
+
+// === API v1 ===
+// A breaking change later goes to /api/v2, and v1 stays for the old clients until its sunset date.
 app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/users", userRoutes);
 app.use("/api/v1/admin", adminRoutes);
+app.use("/api/v1/documents", documentRoutes);
+app.use("/api/v1/conversations", conversationRoutes);
 
-app.use((_req, res) => {
-  res.status(404).json({ error: "Not found", code: "NOT_FOUND" });
-});
-
-// === ERROR HANDLER (must be the last middleware) ===
+// === 404 for an unknown route, then the ERROR HANDLER (must be the LAST middleware) ===
+app.use(notFoundHandler);
 app.use(errorHandler);
 
 export { app };

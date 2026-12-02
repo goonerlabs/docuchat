@@ -1,5 +1,5 @@
 import { AUTH_EVENTS } from "../events/auth.events.js";
-import { AppError } from "../lib/errors.js";
+import { ConflictError, UnauthorizedError } from "../lib/errors.js";
 import { appEvents } from "../lib/events.js";
 import { logger } from "../lib/logger.js";
 import { DUMMY_HASH, hashPassword, verifyPassword } from "../lib/password.js";
@@ -11,24 +11,26 @@ import {
   verifyRefreshToken,
   type TokenPayload,
 } from "../lib/tokens.js";
+import { rbacRepository } from "../repositories/rbac.repository.js";
 import { refreshTokenRepository } from "../repositories/refresh-token.repository.js";
 import { userRepository } from "../repositories/user.repository.js";
 
 // Layer 3: business logic. No req, no res, no Prisma here.
 // Input is plain data. Output is plain data. Database work goes through the repositories.
 
-type PublicUser = { id: string; name: string; email: string; role: string; tier: string };
+type UserRow = { id: string; name: string; email: string; tier: string };
+export type PublicUser = UserRow & { roles: string[] };
 
-function toPublicUser(user: PublicUser): PublicUser {
+function toPublicUser(user: UserRow, roles: string[]): PublicUser {
   // The password hash never leaves the service.
-  return { id: user.id, name: user.name, email: user.email, role: user.role, tier: user.tier };
+  return { id: user.id, name: user.name, email: user.email, tier: user.tier, roles };
 }
 
 // One message for an unknown email and for a wrong password.
 // Two messages would tell an attacker which emails have an account.
-const invalidCredentials = () => new AppError(401, "INVALID_CREDENTIALS", "Invalid credentials");
+const invalidCredentials = () => new UnauthorizedError("Invalid credentials", "INVALID_CREDENTIALS");
 
-async function issueTokens(user: PublicUser, deviceInfo?: string) {
+async function issueTokens(user: UserRow, deviceInfo?: string) {
   const accessToken = generateAccessToken(user);
   const refreshToken = generateRefreshToken(user);
   return {
@@ -46,16 +48,17 @@ async function issueTokens(user: PublicUser, deviceInfo?: string) {
 export async function register(data: { name: string; email: string; password: string }) {
   const existing = await userRepository.findByEmail(data.email);
   if (existing) {
-    throw new AppError(409, "EMAIL_TAKEN", "Email already registered");
+    throw new ConflictError("Email already registered", "EMAIL_TAKEN");
   }
 
   const passwordHash = await hashPassword(data.password);
-  const user = await userRepository.create({ name: data.name, email: data.email, passwordHash });
+  // The user gets the default role ("member") in the same transaction.
+  const user = await userRepository.createWithDefaultRole({ name: data.name, email: data.email, passwordHash });
 
   // Emit and continue. The listeners do the side effects; register() does not wait for them.
   appEvents.emit(AUTH_EVENTS.USER_REGISTERED, { id: user.id, email: user.email, tier: user.tier });
 
-  return toPublicUser(user);
+  return toPublicUser(user, user.roles);
 }
 
 export async function login(data: { email: string; password: string; deviceInfo?: string }) {
@@ -87,7 +90,8 @@ export async function login(data: { email: string; password: string; deviceInfo?
 
   appEvents.emit(AUTH_EVENTS.USER_LOGGED_IN, { userId: user.id, deviceInfo: data.deviceInfo });
 
-  return { accessToken, refreshToken, user: toPublicUser(user) };
+  const roles = await rbacRepository.findRoleNames(user.id);
+  return { accessToken, refreshToken, user: toPublicUser(user, roles) };
 }
 
 export async function refresh(rawRefreshToken: string, deviceInfo?: string) {
@@ -96,10 +100,10 @@ export async function refresh(rawRefreshToken: string, deviceInfo?: string) {
   try {
     payload = verifyRefreshToken(rawRefreshToken);
   } catch {
-    throw new AppError(401, "INVALID_REFRESH_TOKEN", "Invalid refresh token");
+    throw new UnauthorizedError("Invalid refresh token", "INVALID_REFRESH_TOKEN");
   }
   if (payload.type !== "refresh") {
-    throw new AppError(401, "INVALID_TOKEN_TYPE", "Invalid token type");
+    throw new UnauthorizedError("Invalid token type", "INVALID_TOKEN_TYPE");
   }
 
   // 2. Is the token in the database? If not, it is revoked or used before.
@@ -110,25 +114,25 @@ export async function refresh(rawRefreshToken: string, deviceInfo?: string) {
     // We cannot tell who, so we end all sessions of this user. The real user logs in again.
     await refreshTokenRepository.deleteAllForUser(payload.sub);
     logger.warn({ event: "auth:refresh-token-reuse", userId: payload.sub });
-    throw new AppError(401, "REFRESH_TOKEN_REVOKED", "Refresh token expired or revoked");
+    throw new UnauthorizedError("Refresh token expired or revoked", "REFRESH_TOKEN_REVOKED");
   }
   if (stored.expiresAt < new Date()) {
     await refreshTokenRepository.deleteByHash(oldHash);
-    throw new AppError(401, "REFRESH_TOKEN_REVOKED", "Refresh token expired or revoked");
+    throw new UnauthorizedError("Refresh token expired or revoked", "REFRESH_TOKEN_REVOKED");
   }
 
-  // 3. The user. Role and tier come from the database, not from the old token.
+  // 3. The user. The tier comes from the database, not from the old token.
   const user = await userRepository.findById(payload.sub);
   if (!user || !user.isActive || user.deletedAt) {
     await refreshTokenRepository.deleteAllForUser(payload.sub);
-    throw new AppError(401, "USER_INACTIVE", "User not found or inactive");
+    throw new UnauthorizedError("User not found or inactive", "USER_INACTIVE");
   }
 
   // 4. Rotation: the old token stops, a new one starts.
   const next = await issueTokens(user, deviceInfo ?? stored.deviceInfo ?? undefined);
   const rotated = await refreshTokenRepository.rotate(oldHash, next.stored);
   if (!rotated) {
-    throw new AppError(401, "REFRESH_TOKEN_REVOKED", "Refresh token expired or revoked");
+    throw new UnauthorizedError("Refresh token expired or revoked", "REFRESH_TOKEN_REVOKED");
   }
 
   appEvents.emit(AUTH_EVENTS.TOKEN_REFRESHED, { userId: user.id });

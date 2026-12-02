@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import { AppError } from "../lib/errors.js";
+import { AppError, UnauthorizedError } from "../lib/errors.js";
 import { verifyAccessToken } from "../lib/tokens.js";
 
 // Always the first middleware on a protected route.
@@ -7,7 +7,7 @@ import { verifyAccessToken } from "../lib/tokens.js";
 export function authenticate(req: Request, _res: Response, next: NextFunction) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith("Bearer ")) {
-    throw new AppError(401, "NO_TOKEN", "No token provided");
+    throw new UnauthorizedError("No token provided", "NO_TOKEN");
   }
 
   const token = header.slice("Bearer ".length).trim();
@@ -17,16 +17,16 @@ export function authenticate(req: Request, _res: Response, next: NextFunction) {
 
     // A refresh token must not open an API route.
     if (payload.type !== "access") {
-      throw new AppError(401, "INVALID_TOKEN_TYPE", "Invalid token type");
+      throw new UnauthorizedError("Invalid token type", "INVALID_TOKEN_TYPE");
     }
 
-    req.user = { id: payload.sub, role: payload.role, tier: payload.tier };
+    req.user = { id: payload.sub, tier: payload.tier };
     next();
   } catch (err) {
     if (err instanceof AppError) throw err;
     if (err instanceof Error && err.name === "TokenExpiredError") {
-      throw new AppError(401, "TOKEN_EXPIRED", "Token expired");
+      throw new UnauthorizedError("Token expired", "TOKEN_EXPIRED");
     }
-    throw new AppError(401, "INVALID_TOKEN", "Invalid token");
+    throw new UnauthorizedError("Invalid token", "INVALID_TOKEN");
   }
 }

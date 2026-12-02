@@ -13,7 +13,13 @@ This repository grows week by week. Each week builds on the last one.
 | 2, day 1 | Project architecture and setup | Layered architecture, Express, config with Zod, Pino logs | Done |
 | 2, day 2 | Database layer and migrations | PostgreSQL, Prisma, User model, repository, migrations | Done |
 | 2, day 3 | Authentication, authorization, events | JWT access and refresh tokens, bcrypt, middleware, EventEmitter | Done |
-| 3 and later | API design, Redis, documents, RAG, agents | | Not started |
+| 2, day 4 | API validation and documentation | REST routes under `/api/v1`, the response envelope, one `validate` middleware for body + query + params, Swagger at `/api-docs` | Done |
+| 2, day 5 | Error handling and testing | `AppError` classes (operational vs programming errors), the global error handler, unit tests with mocks, Supertest integration tests, GitHub Actions CI | Done |
+| 3, day 1 | RBAC | Roles, permissions, join tables, `requirePermission`, 404 for another user's data, admin role endpoints with an audit log | Done |
+| 3, day 2 | Multi-entity business logic | Aggregates, documents and conversations, pagination + filters + search + sort, transactions, soft delete, audit events | Done |
+| 3, day 3 | Queue architecture | Redis + BullMQ, the document worker, exponential backoff, idempotent jobs, a dead letter queue, progress, Bull Board | Done |
+| 3, day 4 | External API integration | Axios client per service, timeouts, interceptors, retry with Retry-After, circuit breaker (opossum), signed webhooks, idempotency, rate-limit headers | Done |
+| 4 and later | Caching, rate limiting, security, RAG, agents | | Not started |
 
 ## The architecture
 
@@ -35,31 +41,47 @@ services/       Layer 3  Business logic. Plain data in, plain data out. No req, 
 repositories/   Layer 4  The only layer that talks to the database.
 ```
 
+The services are organised by **aggregate** (week 3, day 2): the document service owns the chunks,
+the conversation service owns the messages. There is no `ChunkService` and no `MessageService`.
+
 | Folder | Contents |
 |---|---|
-| `src/routes/` | `auth`, `user`, `admin` routes |
-| `src/controllers/` | `auth`, `user` controllers |
-| `src/services/` | `auth` (register, login, refresh, logout), `user` |
-| `src/repositories/` | `user`, `refresh-token`, `usage-log`, `conversation` |
-| `src/middleware/` | `authenticate`, `authorize`, `validate`, `error-handler` |
-| `src/lib/` | `config` (Zod), `logger` (Pino), `prisma` (one client), `tokens`, `password`, `events`, `errors` |
-| `src/events/` | `auth.events`: the event names and the listeners |
-| `src/schemas/` | Zod schemas for the request bodies |
-| `src/jobs/` | Background jobs (empty until week 3) |
-| `prisma/` | `schema.prisma`, the migrations, `seed.ts` |
-| `tests/` | Vitest and Supertest tests |
+| `src/routes/` | `auth`, `user`, `admin`, `document`, `conversation`, `webhook` (each with its `@openapi` comments) |
+| `src/controllers/` | One per route file. They read `req`, call a service, and answer with the envelope |
+| `src/services/` | `auth`, `user`, `rbac`, `document`, `conversation`, `webhook` |
+| `src/repositories/` | `user`, `refresh-token`, `usage-log`, `conversation`, `document`, `rbac`, `webhook-event` |
+| `src/middleware/` | `authenticate`, `authorize` (`requirePermission`), `validate`, `error-handler`, `verify-webhook` |
+| `src/queues/` | The Redis connection, the document / webhook / dead-letter / embedding queues, the workers |
+| `src/lib/` | `config`, `logger`, `prisma`, `tokens`, `password`, `events`, `errors`, `http-response`, `rbac-definition`, `chunker` |
+| `src/lib/http/` | `client` (Axios factory + interceptors), `retry`, `breaker` (opossum), `openai.client` |
+| `src/config/` | `swagger` (the OpenAPI spec from the comments), `bull-board` (the queue dashboard) |
+| `src/events/` | `auth`, `admin`, `document` listeners (audit logs) |
+| `src/schemas/` | Zod schemas, each `{ body?, query?, params? }` |
+| `src/server.ts` / `src/worker.ts` | The API process / the worker process |
+| `prisma/` | `schema.prisma`, the migrations, `seed.ts` (roles, permissions, optional admin) |
+| `tests/` | Unit tests (`tests/unit`, mocks) and integration tests (Supertest, a real database and Redis) |
+| `.github/workflows/ci.yml` | CI: typecheck, tests with coverage, build, on each push and pull request |
 
 ## How to run it
 
-You need Node.js 22 or later, and Docker (for the database).
+You need Node.js 22 or later, and Docker (for PostgreSQL and Redis).
 
 ```bash
 npm install                 # also runs "prisma generate"
-cp .env.example .env        # then put two secrets in .env (see below)
-npm run db:up               # starts PostgreSQL 18 in Docker, on port 5442
+cp .env.example .env        # then put the secrets in .env (see below)
+npm run db:up               # starts PostgreSQL 18 (port 5442) and Redis 7 (port 6389) in Docker
 npm run db:deploy           # applies the migrations
-npm run dev                 # starts the API on http://localhost:3000
+npm run db:seed             # makes the roles and permissions (and an admin, if set in .env)
+npm run dev                 # starts the API on http://localhost:3000, with the workers inside it
 ```
+
+Then open:
+
+- `http://localhost:3000/api-docs`: the Swagger UI (`/api-docs.json` = the raw OpenAPI spec)
+- `http://localhost:3000/admin/queues`: Bull Board, the queue dashboard (open in development only)
+
+In production, set `RUN_WORKERS_IN_API=false` and run the workers as their own process:
+`npm run build`, then `npm start` (the API) and `npm run start:worker` (the workers).
 
 Make each JWT secret with this command. The two secrets must be different.
 
@@ -73,25 +95,58 @@ Other commands:
 
 | Command | What it does |
 |---|---|
-| `npm test` | Runs the tests against the database `docuchat_test` |
+| `npm test` | Runs the tests against the database `docuchat_test` and Redis database 1 |
+| `npm run test:coverage` | The same, with a coverage report in `coverage/` |
+| `npm run worker` | Runs only the queue workers (development) |
 | `npm run typecheck` | Checks the types |
 | `npm run db:migrate -- --name add_something` | Makes and applies a new migration after a schema change |
 | `npm run db:studio` | Opens Prisma Studio in the browser |
-| `npm run db:seed` | Makes an admin user from `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` |
+| `npm run db:seed` | Makes the roles and permissions; an admin user from `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` |
 
 ## The API
 
-| Method | Path | Access | What it does |
+Every answer has the same envelope:
+
+```json
+{ "success": true, "data": { }, "meta": { "page": 1, "limit": 20, "total": 45, "totalPages": 3 } }
+{ "success": false, "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed",
+  "details": [ { "field": "email", "message": "Must be a valid email" } ] } }
+```
+
+| Method | Path | Permission | What it does |
 |---|---|---|---|
 | GET | `/health` | Public | `{ status, timestamp, environment }` |
-| POST | `/api/v1/auth/register` | Public | Makes a user. Body: `name`, `email`, `password` |
-| POST | `/api/v1/auth/login` | Public | Returns `accessToken`, `refreshToken`, `user` |
-| POST | `/api/v1/auth/refresh` | Public | Body: `refreshToken`. Returns two new tokens. The old refresh token stops |
-| POST | `/api/v1/auth/logout` | Public | Body: `refreshToken`. Deletes it from the database |
-| GET | `/api/v1/users/me` | Access token | The profile of the user |
-| GET | `/api/v1/admin/users` | Access token, role `admin` | The list of users |
+| POST | `/api/v1/auth/register` | Public | Makes a user with the role `member` |
+| POST | `/api/v1/auth/login` | Public | `accessToken`, `refreshToken`, `user` |
+| POST | `/api/v1/auth/refresh` | Public | Two new tokens; the old refresh token stops |
+| POST | `/api/v1/auth/logout` | Public | Deletes the refresh token |
+| GET | `/api/v1/users/me` | Token | The profile, the roles and the permissions |
+| GET | `/api/v1/documents` | `documents:read` | A page of documents. `?page ?limit ?status ?search ?sortBy ?sortOrder` |
+| POST | `/api/v1/documents` | `documents:create` | **202**: saved as `pending`, processed by the worker |
+| GET | `/api/v1/documents/:id` | `documents:read` | One document (404 if it is not yours) |
+| GET | `/api/v1/documents/:id/processing-status` | `documents:read` | `status`, `chunkCount`, `error`, job `progress` |
+| PATCH | `/api/v1/documents/:id` | `documents:update` | Change the title |
+| DELETE | `/api/v1/documents/:id` | `documents:delete` | Soft delete (admin) |
+| POST | `/api/v1/documents/:id/restore` | `documents:delete` | Undo a soft delete (admin) |
+| GET | `/api/v1/conversations` | `conversations:read` | A page, each with the last message and the count |
+| POST | `/api/v1/conversations` | `conversations:create` | Start one, optionally about a document |
+| GET | `/api/v1/conversations/:id/messages` | `conversations:read` | The messages, oldest first |
+| POST | `/api/v1/conversations/:id/messages` | `conversations:create` | Send one (one transaction; the AI answer comes in week 4) |
+| GET | `/api/v1/admin/users` | `users:read` | The users and their roles |
+| GET | `/api/v1/admin/roles` | `roles:manage` | The roles, their permissions, their user counts |
+| POST | `/api/v1/admin/users/:userId/roles` | `roles:manage` | Give a role (audit-logged) |
+| DELETE | `/api/v1/admin/users/:userId/roles/:roleName` | `roles:manage` | Take a role (audit-logged; never the last admin) |
+| POST | `/webhooks/example` | HMAC signature | Receive a signed event; each event ID is processed once |
 
-An error always has this format: `{ "error": "message", "code": "CODE" }`.
+### Roles
+
+| Role | Permissions |
+|---|---|
+| `admin` | All 9 |
+| `member` (default for a new user) | `documents:create`, `documents:read`, `documents:update`, `conversations:create`, `conversations:read` |
+| `viewer` | `documents:read`, `conversations:read` |
+
+The tier (`free`, `pro`, `enterprise`) is not a role: tier = how much (quotas), role = what (access).
 
 Try the full flow:
 
@@ -101,13 +156,18 @@ curl -X POST http://localhost:3000/api/v1/auth/register \
   -H 'Content-Type: application/json' \
   -d '{"name":"Test","email":"test@example.com","password":"Test1234!"}'
 
-# Login: returns { accessToken, refreshToken, user }
+# Login: returns { success, data: { accessToken, refreshToken, user } }
 curl -X POST http://localhost:3000/api/v1/auth/login \
   -H 'Content-Type: application/json' \
   -d '{"email":"test@example.com","password":"Test1234!"}'
 
 # A protected route
 curl http://localhost:3000/api/v1/users/me -H 'Authorization: Bearer ACCESS_TOKEN'
+
+# Upload a document (202), then poll its status until "ready"
+curl -X POST http://localhost:3000/api/v1/documents -H 'Authorization: Bearer ACCESS_TOKEN' \
+  -H 'Content-Type: application/json' -d '{"title":"Handbook","content":"Section 1. Leave policy ..."}'
+curl http://localhost:3000/api/v1/documents/DOCUMENT_ID/processing-status -H 'Authorization: Bearer ACCESS_TOKEN'
 
 # Refresh
 curl -X POST http://localhost:3000/api/v1/auth/refresh \
@@ -140,6 +200,18 @@ curl -X POST http://localhost:3000/api/v1/auth/logout \
 
 Each listener runs in a `try/catch` wrapper. A failed side effect never fails the registration or the login.
 
+## How the background jobs work
+
+1. `POST /documents` saves the document as `pending`, adds a job to the `document-processing` queue, and answers **202**.
+2. The worker takes the job: `processing`, then the chunks and `ready` in one transaction.
+3. A failure: retry after 2 s, then 4 s (exponential backoff). Only the last attempt sets `failed`.
+   A permanent failure (the document is gone) stops at once (`UnrecoverableError`).
+4. A job that failed on each attempt goes to the `dead-letter` queue. An admin reads it in Bull Board.
+5. The job ID is the document ID, and the worker deletes the old chunks first: a second run makes no copies.
+
+Webhooks use the same pattern: check the signature, record the event, queue it, answer 202.
+The `webhook-processing` worker does the work and sets `processedAt` only after it succeeds.
+
 ## Where this project differs from the lesson notes
 
 | Lesson notes | This project | Why |
@@ -153,5 +225,21 @@ Each listener runs in a `try/catch` wrapper. A failed side effect never fails th
 | Routes under `/api/auth` | `/api/v1/auth` | The day 1 app uses `/api/v1` |
 | No random ID in the refresh token | A `jti` claim | Two logins in the same second gave the same token and broke the unique rule |
 | Register takes `email`, `password` | Also `name` | The `User` model needs a name |
+| `validate()` writes `req.query = …` | `Object.defineProperty` on the request | In Express 5, `req.query` is a getter; the assignment throws a `TypeError` |
+| IDs checked with `.uuid()` | `.cuid()` | Our Prisma IDs are CUIDs |
+| Error handler: `code: err.isOperational ? 500 : err.code` | The operational error sends its own code | The lesson line is the wrong way round |
+| Unit tests mock Prisma | They mock the repositories | The service never imports Prisma (layer rule) |
+| CI on SQLite | CI on PostgreSQL + Redis services | The same database as production; `mode: insensitive` and JSON need PostgreSQL |
+| `role` string on the user and in the JWT | Roles in the database only; the JWT has none | A revoked role stops at once, not when the token expires |
+| `getUserPermissions` loops `ur.permissions` | `ur.role.permissions` | The lesson loop reads a field that does not exist |
+| `requirePermission('admin:documents:delete', 'documents:delete')` | `requirePermission('documents:delete')` | ALL listed permissions are needed, and the first one does not exist |
+| Search sets `where.title`, then `where.description` | `OR` over title and filename | The second line adds an AND; `Document` has no description |
+| `sendMessage` checks a document with an undefined variable and `new Error` | `findOwned` + a 422 `UnprocessableError` | A missing document is a business rule, not a 500 |
+| Webhook: `verifyWebhookSignature` before `express.raw()` | `express.raw()` first, then the check | The check needs the raw bytes |
+| Webhook: answer 202, then do the work in the request | Answer 202, then a **queue** does the work | After a 2xx the provider never sends again: a failure in the request loses the event |
+| Webhook receipt with `findUnique` + `upsert` | `INSERT … ON CONFLICT DO NOTHING` | Two deliveries at the same moment broke the upsert (a test found it) |
+| `parseInt(Retry-After)` | Seconds OR an HTTP date, capped at 60 s | A date gives `NaN`, and `setTimeout(NaN)` waits 0 ms |
+| The breaker counts every error | `errorFilter`: a 4xx does not count | A bad request from us is not an outage of the other service |
+| Upload: queue error leaves the document `pending` | The document goes `failed`, the API answers 503 | Nothing stays `pending` for ever when Redis is down |
 
 The answers to the defense questions are in [docs/DEFENSE.md](docs/DEFENSE.md).

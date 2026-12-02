@@ -4,5 +4,14 @@ import { authenticate } from "../middleware/authenticate.js";
 
 export const userRoutes = Router();
 
-// Protected: a valid access token is necessary.
+/**
+ * @openapi
+ * /users/me:
+ *   get:
+ *     summary: My profile, with my roles and my permissions
+ *     tags: [Users]
+ *     responses:
+ *       200: { description: The profile }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ */
 userRoutes.get("/me", authenticate, userController.me);

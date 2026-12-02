@@ -1,5 +1,5 @@
-# The development database. Start it with: npm run db:up
-# The password here is for local development only. The port is open on this computer only.
+# The development services. Start them with: npm run db:up
+# The passwords here are for local development only. The ports are open on this computer only.
 services:
   db:
     image: postgres:18-alpine
@@ -18,5 +18,21 @@ services:
       timeout: 3s
       retries: 10
 
+  # The store of the job queues (BullMQ). Week 3 also uses it for the cache and the rate limits.
+  # noeviction: Redis must NEVER delete a queued job to free memory (BullMQ requires this).
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:6389:6379"
+    volumes:
+      - docuchat-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   docuchat-db:
+  docuchat-redis:

@@ -14,7 +14,6 @@ describe("userRepository", () => {
       passwordHash: "not-a-real-hash",
     });
 
-    expect(created.role).toBe("user");
     expect(created.tier).toBe("free");
     expect(created.isActive).toBe(true);
     expect(created.deletedAt).toBeNull();

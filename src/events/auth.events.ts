@@ -1,4 +1,4 @@
-import { appEvents } from "../lib/events.js";
+import { appEvents, safeListener } from "../lib/events.js";
 import { logger } from "../lib/logger.js";
 import { conversationRepository } from "../repositories/conversation.repository.js";
 import { usageLogRepository } from "../repositories/usage-log.repository.js";
@@ -26,17 +26,6 @@ export interface LoginFailedEvent {
   reason: "user_not_found" | "wrong_password";
 }
 
-// A listener is a side effect. It must NEVER stop the main operation.
-// An error that leaves a listener can stop the Node process, so each listener goes through this wrapper.
-function safeListener<T>(name: string, work: (payload: T) => Promise<void> | void) {
-  return async (payload: T) => {
-    try {
-      await work(payload);
-    } catch (err) {
-      logger.error({ event: "listener:failed", listener: name, err });
-    }
-  };
-}
 
 // Listener 1: record the sign-up for analytics.
 appEvents.on(

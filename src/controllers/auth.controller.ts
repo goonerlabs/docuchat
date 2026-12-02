@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { sendData } from "../lib/http-response.js";
 import * as authService from "../services/auth.service.js";
 
 // Layer 2: the only layer that knows HTTP.
@@ -7,20 +8,20 @@ import * as authService from "../services/auth.service.js";
 
 export async function register(req: Request, res: Response) {
   const user = await authService.register(req.body);
-  res.status(201).json({ user });
+  sendData(res, user, 201);
 }
 
 export async function login(req: Request, res: Response) {
   const result = await authService.login({ ...req.body, deviceInfo: req.headers["user-agent"] });
-  res.json(result);
+  sendData(res, result);
 }
 
 export async function refresh(req: Request, res: Response) {
   const result = await authService.refresh(req.body.refreshToken, req.headers["user-agent"]);
-  res.json(result);
+  sendData(res, result);
 }
 
 export async function logout(req: Request, res: Response) {
   await authService.logout(req.body.refreshToken);
-  res.json({ message: "Logged out" });
+  sendData(res, { message: "Logged out" });
 }

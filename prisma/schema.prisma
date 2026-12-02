@@ -17,9 +17,8 @@ model User {
   email        String    @unique
   /// The bcrypt hash. The password itself is never stored.
   passwordHash String
-  /// What the user may do: "user" or "admin". A string, so a new role needs no migration.
-  role         String    @default("user")
-  /// The plan: "free", "pro" or "enterprise".
+  /// The plan: "free", "pro" or "enterprise". It sets the quotas (how much), NOT the access (what).
+  /// The access comes from the roles (UserRole), week 2 day 1.
   tier         String    @default("free")
   isActive     Boolean   @default(true)
   /// Soft delete: null = not deleted. The time tells us WHEN, a boolean cannot.
@@ -30,6 +29,8 @@ model User {
   refreshTokens RefreshToken[]
   usageLogs     UsageLog[]
   conversations Conversation[]
+  roles         UserRole[]
+  documents     Document[]
 
   @@index([email])
 }
@@ -68,16 +69,158 @@ model UsageLog {
   @@index([action])
 }
 
-/// A chat. Messages and the link to a document come in the later weeks.
+/// The Conversation aggregate: the root of its messages. A message never exists outside a conversation.
 model Conversation {
-  id        String    @id @default(cuid())
-  userId    String
-  title     String
-  deletedAt DateTime?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  id         String    @id @default(cuid())
+  userId     String
+  title      String
+  /// Optional: the document that this chat is about.
+  documentId String?
+  deletedAt  DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  document Document? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  messages Message[]
+
+  @@index([userId, updatedAt])
+}
+
+/// One message in a conversation. role = "user" or "assistant".
+model Message {
+  id               String   @id @default(cuid())
+  conversationId   String
+  documentId       String?
+  role             String
+  content          String
+  promptTokens     Int      @default(0)
+  completionTokens Int      @default(0)
+  costUsd          Float    @default(0)
+  createdAt        DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  document     Document?    @relation(fields: [documentId], references: [id], onDelete: SetNull)
+
+  @@index([conversationId, createdAt])
+}
+
+// ===== RBAC (week 2 day 1): roles -> permissions, users -> roles =====
+
+model Role {
+  id          String   @id @default(cuid())
+  /// "admin", "member", "viewer"
+  name        String   @unique
+  description String?
+  /// A new user gets this role. Change the flag in the database, not the code.
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users       UserRole[]
+  permissions RolePermission[]
+}
+
+model Permission {
+  id          String   @id @default(cuid())
+  /// "documents:create" = resource + ":" + action
+  name        String   @unique
+  description String?
+  resource    String
+  action      String
+  createdAt   DateTime @default(now())
+
+  roles RolePermission[]
+
+  @@unique([resource, action])
+}
+
+/// A join table, not a String[] on User: we can query it, it has metadata (who, when), and a cascade.
+model UserRole {
+  userId     String
+  roleId     String
+  assignedAt DateTime @default(now())
+  /// The admin who gave the role (for the audit). Null = the system (registration or seed).
+  assignedBy String?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
 
-  @@index([userId])
+  @@id([userId, roleId])
+  @@index([roleId])
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+}
+
+// ===== Documents (week 2 days 2 and 3) =====
+
+/// The Document aggregate: the root of its chunks. A chunk is never changed alone:
+/// to change the chunks, process the document again.
+model Document {
+  id            String    @id @default(cuid())
+  userId        String
+  title         String
+  filename      String
+  content       String
+  /// "pending" -> "processing" -> "ready" or "failed"
+  status        String    @default("pending")
+  /// The last processing error (only when status = "failed").
+  error         String?
+  chunkCount    Int       @default(0)
+  fileSizeBytes Int       @default(0)
+  /// Soft delete: null = active. The chunks stay, so a restore is possible.
+  deletedAt     DateTime?
+  deletedBy     String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chunks        Chunk[]
+  conversations Conversation[]
+  messages      Message[]
+
+  @@index([userId, deletedAt, createdAt])
+  @@index([status])
+}
+
+model Chunk {
+  id         String   @id @default(cuid())
+  documentId String
+  index      Int
+  content    String
+  tokenCount Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  document Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  /// One chunk for each position. A second run of the same job cannot make duplicates.
+  @@unique([documentId, index])
+}
+
+// ===== Webhooks (week 2 day 4) =====
+
+/// One row for each event that a provider sent. The provider's event ID is the key,
+/// so a second delivery of the same event finds the row and does nothing.
+model WebhookEvent {
+  /// The provider's event ID
+  id          String    @id
+  provider    String
+  eventType   String
+  payload     Json
+  receivedAt  DateTime  @default(now())
+  /// Null until the work is done. Set ONLY after the work succeeds.
+  processedAt DateTime?
+  attempts    Int       @default(0)
+  lastError   String?
+
+  @@index([provider, eventType])
 }
