@@ -2,6 +2,7 @@ import { Router } from "express";
 import * as conversationController from "../controllers/conversation.controller.js";
 import { authenticate } from "../middleware/authenticate.js";
 import { requirePermission } from "../middleware/authorize.js";
+import { apiLimiter, chatLimiter } from "../middleware/rate-limit.js";
 import { validate } from "../middleware/validate.js";
 import {
   conversationParamsSchema,
@@ -12,7 +13,7 @@ import {
 
 // Messages are NESTED under conversations: a message has no meaning outside its conversation.
 export const conversationRoutes = Router();
-conversationRoutes.use(authenticate);
+conversationRoutes.use(authenticate, apiLimiter);
 
 /**
  * @openapi
@@ -51,6 +52,7 @@ conversationRoutes.use(authenticate);
  *       201: { description: "{ userMessage, assistantMessage }" }
  *       404: { $ref: '#/components/responses/NotFound' }
  *       422: { description: The document does not exist }
+ *       429: { $ref: '#/components/responses/TooManyRequests' }
  */
 conversationRoutes.get("/", requirePermission("conversations:read"), validate(listConversationsSchema), conversationController.list);
 conversationRoutes.post("/", requirePermission("conversations:create"), validate(createConversationSchema), conversationController.create);
@@ -62,6 +64,7 @@ conversationRoutes.get(
 );
 conversationRoutes.post(
   "/:id/messages",
+  chatLimiter, // each message will call the LLM: its own budget, per minute
   requirePermission("conversations:create"),
   validate(sendMessageSchema),
   conversationController.sendMessage,

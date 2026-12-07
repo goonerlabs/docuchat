@@ -205,3 +205,25 @@ Short answers to the defense questions of each lesson, in my own words.
 **My change: a version in each value.** Request A misses and reads the database. Then an admin revokes a role and deletes the key. Then A writes the OLD permissions to the cache: stale for 5 minutes. With a version number, A writes the old version, and the next read sees that the version is old and treats it as a miss. A test checks this race.
 
 **My change: awaited invalidation for permissions.** An event listener runs after the answer, and `safeListener` hides its errors. For a revoked admin role, "maybe in a few minutes" is not acceptable, so the service waits for the delete before it answers.
+
+## Week 4, day 2: rate limiting
+
+**Why a sliding window and not a fixed window?** A fixed window resets at the boundary. A client can send 100 requests at 0:59 and 100 more at 1:00: 200 in two seconds. The sliding window counts the last 60 seconds, so the second burst is refused. My version keeps two counters and weights the previous one, so it needs no list of timestamps.
+
+**Why Redis and not memory?** With 3 API instances, in-memory counters give each client 3x the limit, and a restart resets them. Redis is one shared counter for all instances. The check and the increment run in one Lua script, so the count is exact.
+
+**Why different limits for different endpoints?** The cost is different. A read costs one cached query. An upload starts a processing job (embeddings later). A chat message will call the LLM and costs money. Each expensive action has its own budget.
+
+**Why the IP for auth and the user ID for the API?** Before login there is no user, so the IP is the only key. After login, the user ID follows the user across networks, and two users behind one office NAT do not share a counter.
+
+**Why stack limiters?** The general limiter protects the server from volume. The upload limiter protects the expensive work. A user can have reads left and no uploads left. The headers show the tighter limiter.
+
+**Why is a fingerprint not enough as the only defense?** Each part of it comes from the client: the User-Agent and the other headers are easy to change. I use it as a signal in the logs, not as a limit key. If it were a key, a new User-Agent on each request would get a new, empty counter.
+
+**Rate limiting vs abuse detection.** Rate limiting counts the volume and blocks at once. Abuse detection looks at the behaviour (60 different documents in 5 minutes, many failed logins from one IP). That user can be under each limit and still be a scraper.
+
+**Why INCR and not read + 1 + write?** Two requests read 3 at the same moment, and both write 4: one failure is lost. `INCR` runs inside Redis in one step, so 10 parallel failures give exactly 10.
+
+**My change: fail open.** If Redis is down, the limiter lets the request through and logs an error. The other choice (refuse everything) would turn a Redis problem into a full outage.
+
+**My change: IPv6 /64.** One IPv6 customer usually gets a /64 network: billions of addresses. A key per address lets a client take a new address for each request and never hit the limit.

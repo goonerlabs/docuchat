@@ -6,6 +6,8 @@ declare global {
       permissions?: Set<string>;
       /** The raw bytes of a webhook body (for the signature check). */
       rawBody?: Buffer;
+      /** A hash of the IP and some headers (middleware/abuse.ts). A signal for the logs, not an identity. */
+      fingerprint?: string;
     }
   }
 }

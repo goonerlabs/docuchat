@@ -8,11 +8,13 @@ import "./events/auth.events.js";
 import "./events/admin.events.js";
 import "./events/document.events.js";
 import "./events/cache.events.js";
+import "./events/security.events.js";
 
 import { createBullBoardRouter } from "./config/bull-board.js";
 import { swaggerSpec } from "./config/swagger.js";
 import { config } from "./lib/config.js";
 import { logger } from "./lib/logger.js";
+import { attachFingerprint } from "./middleware/abuse.js";
 import { authenticate } from "./middleware/authenticate.js";
 import { noStore, privateRevalidate } from "./middleware/cache-control.js";
 import { requirePermission } from "./middleware/authorize.js";
@@ -26,9 +28,14 @@ import { webhookRoutes } from "./routes/webhook.routes.js";
 
 const app = express();
 
+// req.ip is the key of the IP rate limits. Behind N proxies, Express must read X-Forwarded-For.
+app.set("trust proxy", config.TRUST_PROXY);
+
 // === MIDDLEWARE (runs on each request). The order is important. ===
 app.use(helmet()); // Security headers
 app.use(cors()); // Cross-origin requests
+
+app.use(attachFingerprint); // a hash of the IP and some headers, for the abuse logs
 
 // === REQUEST LOGGING (before the routes, so each request is in the log) ===
 app.use((req, _res, next) => {

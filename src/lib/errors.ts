@@ -59,6 +59,16 @@ export class UnprocessableError extends AppError {
   }
 }
 
+/** 429: the client sent too many requests. The middleware sets the Retry-After header. */
+export class TooManyRequestsError extends AppError {
+  constructor(
+    message = "Too many requests",
+    public readonly retryAfterSeconds?: number,
+  ) {
+    super(message, 429, "RATE_LIMITED");
+  }
+}
+
 /** 503: a dependency (Redis, an external API) is not available now. The client can try again later. */
 export class ServiceUnavailableError extends AppError {
   constructor(message = "Service temporarily unavailable", code = "SERVICE_UNAVAILABLE") {

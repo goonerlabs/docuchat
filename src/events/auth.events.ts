@@ -23,6 +23,7 @@ export interface UserLoggedInEvent {
 export interface LoginFailedEvent {
   email: string;
   deviceInfo?: string;
+  ip?: string;
   reason: "user_not_found" | "wrong_password";
 }
 
@@ -59,7 +60,7 @@ appEvents.on(
   }),
 );
 
-// Listener 4: a warning for each failed login. Week 3 adds a rate limit here, with no change to login().
+// Listener 4: a warning for each failed login. The counter per IP is in security.events.ts.
 appEvents.on(
   AUTH_EVENTS.LOGIN_FAILED,
   safeListener<LoginFailedEvent>("login-failed-warning", (data) => {
@@ -67,6 +68,7 @@ appEvents.on(
       event: AUTH_EVENTS.LOGIN_FAILED,
       email: data.email,
       deviceInfo: data.deviceInfo,
+      ip: data.ip,
       reason: data.reason,
     });
   }),

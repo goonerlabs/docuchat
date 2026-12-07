@@ -64,6 +64,11 @@ export const swaggerSpec = swaggerJsdoc({
         ValidationError: { description: "Validation error (400)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
         Unauthorized: { description: "No token, or a bad or expired token (401)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
         Forbidden: { description: "No permission (403)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        TooManyRequests: {
+          description: "Rate limit (429). Wait for the seconds in the Retry-After header.",
+          headers: { "Retry-After": { schema: { type: "integer" }, description: "Seconds to wait" } },
+          content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+        },
         NotFound: { description: "Not found, or not yours (404)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
       },
     },

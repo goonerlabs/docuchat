@@ -3,13 +3,14 @@ import * as adminController from "../controllers/admin.controller.js";
 import * as userController from "../controllers/user.controller.js";
 import { authenticate } from "../middleware/authenticate.js";
 import { requirePermission } from "../middleware/authorize.js";
+import { apiLimiter } from "../middleware/rate-limit.js";
 import { validate } from "../middleware/validate.js";
 import { assignRoleSchema, revokeRoleSchema } from "../schemas/admin.schema.js";
 
 export const adminRoutes = Router();
 
 // Each admin route: authenticate (who are you?), then requirePermission (may you?).
-adminRoutes.use(authenticate);
+adminRoutes.use(authenticate, apiLimiter);
 
 /**
  * @openapi

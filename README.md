@@ -20,6 +20,7 @@ This repository grows week by week. Each week builds on the last one.
 | 3, day 3 | Queue architecture | Redis + BullMQ, the document worker, exponential backoff, idempotent jobs, a dead letter queue, progress, Bull Board | Done |
 | 3, day 4 | External API integration | Axios client per service, timeouts, interceptors, retry with Retry-After, circuit breaker (opossum), signed webhooks, idempotency, rate-limit headers | Done |
 | 4, day 1 | Caching strategies | Redis cache-aside with stampede locks and versions, permissions / document / conversation-list caches, invalidation (awaited, in the repository, and by event), ETag + Cache-Control | Done |
+| 4, day 2 | Rate limiting and protection | Redis sliding-window limiter (Lua), tier limits, auth / API / upload / chat limiters, RateLimit-* + Retry-After, IPv6 /64 keys, fingerprint, scraping and login-failure detection | Done |
 | 5 and later | RAG, agents | | Not started |
 
 ## The architecture
@@ -51,12 +52,12 @@ the conversation service owns the messages. There is no `ChunkService` and no `M
 | `src/controllers/` | One per route file. They read `req`, call a service, and answer with the envelope |
 | `src/services/` | `auth`, `user`, `rbac`, `document`, `conversation`, `webhook` |
 | `src/repositories/` | `user`, `refresh-token`, `usage-log`, `conversation`, `document`, `rbac`, `webhook-event` |
-| `src/middleware/` | `authenticate`, `authorize` (`requirePermission`), `validate`, `error-handler`, `verify-webhook`, `cache-control` |
+| `src/middleware/` | `authenticate`, `authorize` (`requirePermission`), `validate`, `error-handler`, `verify-webhook`, `cache-control`, `rate-limit`, `abuse` |
 | `src/queues/` | The Redis connection, the document / webhook / dead-letter / embedding queues, the workers |
-| `src/lib/` | `config`, `logger`, `prisma`, `tokens`, `password`, `events`, `errors`, `http-response`, `rbac-definition`, `chunker`, `cache` |
+| `src/lib/` | `config`, `logger`, `prisma`, `tokens`, `password`, `events`, `errors`, `http-response`, `rbac-definition`, `chunker`, `cache`, `rate-limiter` |
 | `src/lib/http/` | `client` (Axios factory + interceptors), `retry`, `breaker` (opossum), `openai.client` |
 | `src/config/` | `swagger` (the OpenAPI spec from the comments), `bull-board` (the queue dashboard) |
-| `src/events/` | `auth`, `admin`, `document` listeners (audit logs), `cache` (invalidation) |
+| `src/events/` | `auth`, `admin`, `document` listeners (audit logs), `cache` (invalidation), `security` (login failures, suspicious activity) |
 | `src/schemas/` | Zod schemas, each `{ body?, query?, params? }` |
 | `src/server.ts` / `src/worker.ts` | The API process / the worker process |
 | `prisma/` | `schema.prisma`, the migrations, `seed.ts` (roles, permissions, optional admin) |
@@ -234,6 +235,33 @@ Each key has the prefix `REDIS_KEY_PREFIX` (default `docuchat:app:`). Look at th
 - **`cacheDelPattern`** uses `SCAN`, never `KEYS`, and handles the `keyPrefix` correctly.
 - **HTTP.** `/api/v1/auth` answers have `Cache-Control: no-store`. The other API answers have `private, no-cache` and `Vary: Authorization`. Express makes the ETag. A GET with a matching `If-None-Match` gets `304` and no body.
 
+## How rate limiting works (week 4, day 2)
+
+The algorithm is a **sliding window counter** in Redis (`src/lib/rate-limiter.ts`). Each key has two
+counters: this window and the previous one. The previous one counts with the part of it that is still
+inside the last window: `used = previous × (window − elapsed) / window + current`.
+One Lua script reads, checks and increments, so two requests at the same moment cannot both take the last place.
+
+| Limiter | Where | Key | Free | Pro | Enterprise | Window |
+|---|---|---|---|---|---|---|
+| `authLimiter` | `POST /auth/login`, `POST /auth/register` | IP | 10 | 10 | 10 | 15 min |
+| `apiLimiter` | Each route after `authenticate` | User | 100 | 500 | 2000 | 15 min |
+| `uploadLimiter` | `POST /documents` (stacks with `apiLimiter`) | User | 5 | 50 | 500 | 1 hour |
+| `chatLimiter` | `POST /conversations/:id/messages` (stacks) | User | 10 | 30 | 100 | 1 min |
+
+- Each answer has `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` (seconds). With two limiters, the headers show the tighter one.
+- A refused request gets **429**, the envelope with the code `RATE_LIMITED`, and `Retry-After` in seconds.
+- An IPv6 client is counted by its /64 network: one customer usually has a full /64.
+- If Redis fails, the limiter lets the request through and logs an error (fail open).
+- Behind a load balancer, set `TRUST_PROXY` to the number of proxies. Otherwise each user has the IP of the proxy.
+- `RATE_LIMIT_ENABLED=false` turns it off (the tests do this, except `tests/rate-limit.test.ts`).
+
+**Abuse detection** (`src/middleware/abuse.ts`, `src/events/security.events.ts`):
+
+- Each request gets a fingerprint (a hash of the IP and three headers). It goes into the security logs. It is not a limit key: the client controls the headers.
+- `GET /documents/:id` counts the different documents of each user in 5 minutes (a Redis set). Over 50: one `security:suspicious-activity` warning.
+- Each failed login increments `login-failures:{ip}` (atomic `INCR`, 15-minute window). From 5 failures: a warning. `authLimiter` stops the IP at 10 attempts.
+
 ## Where this project differs from the lesson notes
 
 | Lesson notes | This project | Why |
@@ -271,5 +299,13 @@ Each key has the prefix `REDIS_KEY_PREFIX` (default `docuchat:app:`). Look at th
 | Permissions invalidated by an event listener | The rbac service awaits the invalidation | A listener runs after the answer and hides its errors; a revoked role must stop at once |
 | `doc:deleted` listener clears the document | Each write in the document repository clears it | The worker changes the status too; only the repository sees every write |
 | Own `conditionalGet` middleware with `===` | The ETag and `304` of Express | Express already does it, and it handles a list of ETags and weak ETags |
+| express-rate-limit + rate-limit-redis, "sliding window by default" | Our own sliding window counter in one Lua script | express-rate-limit counts a FIXED window; the lesson teaches the sliding one |
+| `app.use('/api/v1', apiLimiter)` before the routes | `apiLimiter` after `authenticate` in each router | Before `authenticate`, `req.user` is empty: every user is counted by IP and gets the free limit |
+| `req.ip` as the key | The IP, or the /64 network for IPv6; `trust proxy` from `TRUST_PROXY` | An IPv6 client changes its address for each request; behind a proxy all users share one IP |
+| Abuse tracker at app level, reads `req.params.id` | On `GET /documents/:id`, after `validate` | At app level `req.params` is still empty: the tracker never counts |
+| `EXPIRE` on each access | `EXPIRE … NX` in one `MULTI` | `EXPIRE` on each access moves the window, so the set never expires for an active user |
+| A warning on each access over 50 | One signal when the count goes over the limit | One event, not hundreds of log lines |
+| Login failures keyed by `deviceInfo` | Keyed by the IP | `deviceInfo` is the User-Agent: an attacker changes it, and many real users share it |
+| `INCR` then `EXPIRE` as two calls | One `MULTI` with `EXPIRE … NX` | If the process stops between them, the key never expires |
 
 The answers to the defense questions are in [docs/DEFENSE.md](docs/DEFENSE.md).

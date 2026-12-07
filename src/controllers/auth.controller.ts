@@ -12,7 +12,7 @@ export async function register(req: Request, res: Response) {
 }
 
 export async function login(req: Request, res: Response) {
-  const result = await authService.login({ ...req.body, deviceInfo: req.headers["user-agent"] });
+  const result = await authService.login({ ...req.body, deviceInfo: req.headers["user-agent"], ip: req.ip });
   sendData(res, result);
 }
 

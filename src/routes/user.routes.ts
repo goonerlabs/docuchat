@@ -1,6 +1,7 @@
 import { Router } from "express";
 import * as userController from "../controllers/user.controller.js";
 import { authenticate } from "../middleware/authenticate.js";
+import { apiLimiter } from "../middleware/rate-limit.js";
 
 export const userRoutes = Router();
 
@@ -14,4 +15,4 @@ export const userRoutes = Router();
  *       200: { description: The profile }
  *       401: { $ref: '#/components/responses/Unauthorized' }
  */
-userRoutes.get("/me", authenticate, userController.me);
+userRoutes.get("/me", authenticate, apiLimiter, userController.me);

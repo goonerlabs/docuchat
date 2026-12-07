@@ -15,6 +15,8 @@ export default defineConfig({
       REDIS_URL: process.env.TEST_REDIS_URL ?? "redis://127.0.0.1:6389/1",
       QUEUE_PREFIX: "docuchat-test",
       REDIS_KEY_PREFIX: "docuchat-test:app:",
+      // Most test files send many requests from one IP. tests/rate-limit.test.ts turns it on.
+      RATE_LIMIT_ENABLED: "false",
       QUEUE_BACKOFF_MS: "50",
       RUN_WORKERS_IN_API: "false",
       JWT_ACCESS_SECRET: "test-access-secret-test-access-secret-0001",

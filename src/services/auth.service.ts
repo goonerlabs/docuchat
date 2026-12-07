@@ -61,7 +61,7 @@ export async function register(data: { name: string; email: string; password: st
   return toPublicUser(user, user.roles);
 }
 
-export async function login(data: { email: string; password: string; deviceInfo?: string }) {
+export async function login(data: { email: string; password: string; deviceInfo?: string; ip?: string }) {
   const user = await userRepository.findByEmail(data.email);
 
   if (!user || !user.isActive || user.deletedAt) {
@@ -70,6 +70,7 @@ export async function login(data: { email: string; password: string; deviceInfo?
     appEvents.emit(AUTH_EVENTS.LOGIN_FAILED, {
       email: data.email,
       deviceInfo: data.deviceInfo,
+      ip: data.ip,
       reason: "user_not_found",
     });
     throw invalidCredentials();
@@ -80,6 +81,7 @@ export async function login(data: { email: string; password: string; deviceInfo?
     appEvents.emit(AUTH_EVENTS.LOGIN_FAILED, {
       email: data.email,
       deviceInfo: data.deviceInfo,
+      ip: data.ip,
       reason: "wrong_password",
     });
     throw invalidCredentials();

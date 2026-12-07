@@ -35,6 +35,16 @@ const envSchema = z
     // cache ("docuchat:app:*") never touches a queue.
     REDIS_KEY_PREFIX: z.string().default("docuchat:app:"),
 
+    // Rate limiting (week 4 day 2). "false" only for tests that send many requests.
+    RATE_LIMIT_ENABLED: z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((v) => v === "true"),
+    // The number of proxies (load balancer, nginx) in front of the API. 0 = none.
+    // With a proxy and 0, req.ip is the proxy's IP, and ALL users share one rate-limit counter.
+    // A number too high lets a client forge X-Forwarded-For and get a new counter each time.
+    TRUST_PROXY: z.coerce.number().int().min(0).default(0),
+
     // External APIs (week 2 day 4). OpenAI is necessary from week 4.
     OPENAI_API_KEY: z.string().optional(),
     OPENAI_BASE_URL: z.url().default("https://api.openai.com/v1"),

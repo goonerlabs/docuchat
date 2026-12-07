@@ -1,5 +1,6 @@
 import { Router } from "express";
 import * as authController from "../controllers/auth.controller.js";
+import { authLimiter } from "../middleware/rate-limit.js";
 import { validate } from "../middleware/validate.js";
 import { loginSchema, refreshTokenSchema, registerSchema } from "../schemas/auth.schema.js";
 
@@ -29,8 +30,10 @@ export const authRoutes = Router();
  *       201: { description: User created, content: { application/json: { schema: { $ref: '#/components/schemas/UserEnvelope' } } } }
  *       400: { $ref: '#/components/responses/ValidationError' }
  *       409: { description: Email already registered, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+ *       429: { $ref: '#/components/responses/TooManyRequests' }
  */
-authRoutes.post("/register", validate(registerSchema), authController.register);
+// authLimiter: 10 attempts in 15 minutes for each IP (login and register share the counter).
+authRoutes.post("/register", authLimiter, validate(registerSchema), authController.register);
 
 /**
  * @openapi
@@ -53,8 +56,9 @@ authRoutes.post("/register", validate(registerSchema), authController.register);
  *       200: { description: The tokens and the user }
  *       400: { $ref: '#/components/responses/ValidationError' }
  *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       429: { $ref: '#/components/responses/TooManyRequests' }
  */
-authRoutes.post("/login", validate(loginSchema), authController.login);
+authRoutes.post("/login", authLimiter, validate(loginSchema), authController.login);
 
 /**
  * @openapi

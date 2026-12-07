@@ -1,7 +1,9 @@
 import { Router } from "express";
 import * as documentController from "../controllers/document.controller.js";
 import { authenticate } from "../middleware/authenticate.js";
+import { trackDocumentAccess } from "../middleware/abuse.js";
 import { requirePermission } from "../middleware/authorize.js";
+import { apiLimiter, uploadLimiter } from "../middleware/rate-limit.js";
 import { validate } from "../middleware/validate.js";
 import {
   createDocumentSchema,
@@ -13,7 +15,8 @@ import {
 // Read the route list and you see the access policy. No need to read the middleware.
 // Order on each route: authenticate -> requirePermission -> validate -> controller.
 export const documentRoutes = Router();
-documentRoutes.use(authenticate);
+// apiLimiter AFTER authenticate: it needs the user and the tier.
+documentRoutes.use(authenticate, apiLimiter);
 
 /**
  * @openapi
@@ -50,10 +53,18 @@ documentRoutes.use(authenticate);
  *       202: { description: "Accepted: status = pending. Poll /documents/{id}/processing-status" }
  *       400: { $ref: '#/components/responses/ValidationError' }
  *       403: { $ref: '#/components/responses/Forbidden' }
+ *       429: { $ref: '#/components/responses/TooManyRequests' }
  *       503: { description: The queue is not available }
  */
 documentRoutes.get("/", requirePermission("documents:read"), validate(listDocumentsSchema), documentController.list);
-documentRoutes.post("/", requirePermission("documents:create"), validate(createDocumentSchema), documentController.create);
+// The upload limiter STACKS with apiLimiter: an upload uses both budgets.
+documentRoutes.post(
+  "/",
+  uploadLimiter,
+  requirePermission("documents:create"),
+  validate(createDocumentSchema),
+  documentController.create,
+);
 
 /**
  * @openapi
@@ -98,7 +109,13 @@ documentRoutes.post("/", requirePermission("documents:create"), validate(createD
  *       200: { description: Restored }
  *       404: { $ref: '#/components/responses/NotFound' }
  */
-documentRoutes.get("/:id", requirePermission("documents:read"), validate(documentParamsSchema), documentController.get);
+documentRoutes.get(
+  "/:id",
+  requirePermission("documents:read"),
+  validate(documentParamsSchema),
+  trackDocumentAccess(), // after validate: the ID is known and checked
+  documentController.get,
+);
 documentRoutes.get(
   "/:id/processing-status",
   requirePermission("documents:read"),
