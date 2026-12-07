@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import type { Redis } from "ioredis";
 import { getCacheRedis } from "../lib/cache.js";
+import { SECURITY_EVENTS, type SuspiciousActivityEvent } from "../events/security.events.js";
 import { appEvents } from "../lib/events.js";
 import { logger } from "../lib/logger.js";
 import { ipKey } from "../lib/rate-limiter.js";
@@ -10,17 +11,7 @@ import { ipKey } from "../lib/rate-limiter.js";
 // Rate limiting controls the VOLUME. Abuse detection looks at the BEHAVIOUR: a user who reads
 // 60 different documents in 5 minutes stays under the volume limit, but looks like a scraper.
 
-export const SECURITY_EVENTS = {
-  SUSPICIOUS_ACTIVITY: "security:suspicious-activity",
-} as const;
-
-export type SuspiciousActivityEvent = {
-  kind: "document-scraping" | "login-failures";
-  userId?: string;
-  ip: string;
-  fingerprint?: string;
-  count: number;
-};
+export { SECURITY_EVENTS } from "../events/security.events.js";
 
 /**
  * A request fingerprint: a hash of the IP and some headers. It is harder to change than the

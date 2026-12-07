@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { safeText } from "../lib/sanitize.js";
 
 // Each schema has the shape { body?, query?, params? } (see middleware/validate.ts).
 
@@ -7,7 +8,8 @@ const email = z.string().trim().toLowerCase().pipe(z.email("Must be a valid emai
 
 export const registerSchema = z.object({
   body: z.object({
-    name: z.string().trim().min(1, "Name is required").max(100),
+    // safeText: the HTML tags are removed BEFORE the length check (week 4 day 3).
+    name: safeText(100, "Name is required"),
     email,
     // bcrypt uses only the first 72 bytes of a password, so longer ones are refused.
     password: z

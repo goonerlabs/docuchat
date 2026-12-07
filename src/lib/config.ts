@@ -15,6 +15,9 @@ const envSchema = z
     // Authentication: two different secrets (lesson 3.1).
     JWT_ACCESS_SECRET: z.string().min(32, "JWT_ACCESS_SECRET must be at least 32 characters"),
     JWT_REFRESH_SECRET: z.string().min(32, "JWT_REFRESH_SECRET must be at least 32 characters"),
+    // Zero-downtime rotation (week 4 day 3): put the OLD access secret here for 15 minutes after a
+    // change. Tokens signed with it still work until they expire; new tokens use the new secret.
+    JWT_ACCESS_SECRET_PREVIOUS: z.string().min(32).optional(),
     JWT_EXPIRES_IN: z.string().default("15m"),
     REFRESH_TOKEN_EXPIRES_IN: z.string().default("7d"),
 
@@ -45,6 +48,20 @@ const envSchema = z
     // A number too high lets a client forge X-Forwarded-For and get a new counter each time.
     TRUST_PROXY: z.coerce.number().int().min(0).default(0),
 
+    // CORS (week 4 day 3): the browser origins that may call the API, separated by commas.
+    // Each one is an exact origin (scheme + host + port), never "*".
+    CORS_ORIGINS: z
+      .string()
+      .default("http://localhost:3001")
+      .transform((v) => v.split(",").map((o) => o.trim()).filter(Boolean))
+      .pipe(
+        z.array(
+          z.string().refine((o) => o !== "*" && URL.canParse(o) && new URL(o).origin === o, {
+            message: "Each CORS origin must be an exact origin like https://app.example.com (no '*', no path)",
+          }),
+        ),
+      ),
+
     // External APIs (week 2 day 4). OpenAI is necessary from week 4.
     OPENAI_API_KEY: z.string().optional(),
     OPENAI_BASE_URL: z.url().default("https://api.openai.com/v1"),
@@ -56,6 +73,10 @@ const envSchema = z
     // With the same secret, a refresh token could pass as an access token.
     message: "JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be different",
     path: ["JWT_REFRESH_SECRET"],
+  })
+  .refine((env) => env.JWT_ACCESS_SECRET_PREVIOUS !== env.JWT_REFRESH_SECRET, {
+    message: "JWT_ACCESS_SECRET_PREVIOUS must not be the refresh secret",
+    path: ["JWT_ACCESS_SECRET_PREVIOUS"],
   });
 
 const parsed = envSchema.safeParse(process.env);

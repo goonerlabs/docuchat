@@ -2,10 +2,21 @@ import { getCacheRedis } from "../lib/cache.js";
 import { appEvents, safeListener } from "../lib/events.js";
 import { logger } from "../lib/logger.js";
 import { ipKey } from "../lib/rate-limiter.js";
-import { SECURITY_EVENTS, type SuspiciousActivityEvent } from "../middleware/abuse.js";
 import { AUTH_EVENTS, type LoginFailedEvent } from "./auth.events.js";
 
 // Security listeners (week 4 day 2, lesson 2.4).
+
+export const SECURITY_EVENTS = {
+  SUSPICIOUS_ACTIVITY: "security:suspicious-activity",
+} as const;
+
+export type SuspiciousActivityEvent = {
+  kind: "document-scraping" | "login-failures" | "prompt-injection";
+  userId?: string;
+  ip?: string;
+  fingerprint?: string;
+  count: number;
+};
 
 export const LOGIN_FAILURE_WINDOW_SECONDS = 15 * 60;
 export const LOGIN_FAILURE_WARN_AT = 5;

@@ -1,9 +1,10 @@
 import { z } from "zod";
+import { safeText } from "../lib/sanitize.js";
 import { idParam, pagination } from "./common.schema.js";
 
 export const createConversationSchema = z.object({
   body: z.object({
-    title: z.string().trim().min(1).max(200).optional(),
+    title: safeText(200).optional(),
     documentId: idParam.optional(),
   }),
 });

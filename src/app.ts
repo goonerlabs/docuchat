@@ -31,9 +31,38 @@ const app = express();
 // req.ip is the key of the IP rate limits. Behind N proxies, Express must read X-Forwarded-For.
 app.set("trust proxy", config.TRUST_PROXY);
 
-// === MIDDLEWARE (runs on each request). The order is important. ===
-app.use(helmet()); // Security headers
-app.use(cors()); // Cross-origin requests
+// === SECURITY HEADERS (week 4 day 3) ===
+// The API answers JSON only, so its Content Security Policy allows NOTHING: no script, no style,
+// no frame. If an attacker gets HTML into an answer, the browser still runs nothing from it.
+const apiHelmet = helmet({
+  contentSecurityPolicy: {
+    useDefaults: false,
+    directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"], baseUri: ["'none'"], formAction: ["'none'"] },
+  },
+});
+// The two HTML pages (Swagger UI, Bull Board) need their own scripts, styles and images: the
+// Helmet default policy (script-src 'self', no inline script). The lesson adds 'unsafe-inline'
+// for scripts; swagger-ui-express loads its init script as a file, so it does not need it.
+const pageHelmet = helmet();
+const isHtmlPage = (path: string) => path.startsWith("/api-docs/") || path === "/api-docs" || path.startsWith("/admin/queues");
+app.use((req, res, next) => (isHtmlPage(req.path) ? pageHelmet : apiHelmet)(req, res, next));
+
+// === CORS: only our frontend origins may call the API from a browser ===
+// A list, not a function that throws: an unknown origin gets NO Access-Control-Allow-Origin
+// header (the browser blocks the answer), not a 500. (The lesson passes an Error to the callback.)
+app.use(
+  cors({
+    origin: config.CORS_ORIGINS,
+    methods: ["GET", "POST", "PATCH", "DELETE"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+    // Without this list, browser code cannot READ these headers (only the "simple" ones).
+    exposedHeaders: ["RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset", "Retry-After", "Location", "ETag"],
+    // false: the tokens go in the Authorization header, not in cookies. "credentials: true" is only
+    // for cookies; it would let a page send our cookies cross-origin if we add some later.
+    credentials: false,
+    maxAge: 86_400, // the browser keeps the preflight answer (Chrome uses at most 2 hours)
+  }),
+);
 
 app.use(attachFingerprint); // a hash of the IP and some headers, for the abuse logs
 

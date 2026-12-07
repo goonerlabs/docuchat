@@ -21,6 +21,7 @@ This repository grows week by week. Each week builds on the last one.
 | 3, day 4 | External API integration | Axios client per service, timeouts, interceptors, retry with Retry-After, circuit breaker (opossum), signed webhooks, idempotency, rate-limit headers | Done |
 | 4, day 1 | Caching strategies | Redis cache-aside with stampede locks and versions, permissions / document / conversation-list caches, invalidation (awaited, in the repository, and by event), ETag + Cache-Control | Done |
 | 4, day 2 | Rate limiting and protection | Redis sliding-window limiter (Lua), tier limits, auth / API / upload / chat limiters, RateLimit-* + Retry-After, IPv6 /64 keys, fingerprint, scraping and login-failure detection | Done |
+| 4, day 3 | Security hardening | HTML stripped from titles and names (xss, in the Zod schemas), prompt-injection flags, strict CSP for the API, CORS allow-list, secret scrubbing in logs, zero-downtime JWT secret rotation | Done |
 | 5 and later | RAG, agents | | Not started |
 
 ## The architecture
@@ -54,7 +55,7 @@ the conversation service owns the messages. There is no `ChunkService` and no `M
 | `src/repositories/` | `user`, `refresh-token`, `usage-log`, `conversation`, `document`, `rbac`, `webhook-event` |
 | `src/middleware/` | `authenticate`, `authorize` (`requirePermission`), `validate`, `error-handler`, `verify-webhook`, `cache-control`, `rate-limit`, `abuse` |
 | `src/queues/` | The Redis connection, the document / webhook / dead-letter / embedding queues, the workers |
-| `src/lib/` | `config`, `logger`, `prisma`, `tokens`, `password`, `events`, `errors`, `http-response`, `rbac-definition`, `chunker`, `cache`, `rate-limiter` |
+| `src/lib/` | `config`, `logger`, `prisma`, `tokens`, `password`, `events`, `errors`, `http-response`, `rbac-definition`, `chunker`, `cache`, `rate-limiter`, `sanitize`, `prompt-guard`, `scrub` |
 | `src/lib/http/` | `client` (Axios factory + interceptors), `retry`, `breaker` (opossum), `openai.client` |
 | `src/config/` | `swagger` (the OpenAPI spec from the comments), `bull-board` (the queue dashboard) |
 | `src/events/` | `auth`, `admin`, `document` listeners (audit logs), `cache` (invalidation), `security` (login failures, suspicious activity) |
@@ -262,6 +263,43 @@ One Lua script reads, checks and increments, so two requests at the same moment 
 - `GET /documents/:id` counts the different documents of each user in 5 minutes (a Redis set). Over 50: one `security:suspicious-activity` warning.
 - Each failed login increments `login-failures:{ip}` (atomic `INCR`, 15-minute window). From 5 failures: a warning. `authLimiter` stops the IP at 10 attempts.
 
+## How the security hardening works (week 4, day 3)
+
+**Input sanitization.** Zod checks the shape; `safeText()` (`src/lib/sanitize.ts`) also removes each HTML tag,
+then checks the length. It is used for the text that people see: the user name, the document title and the
+conversation title. `<script>alert('xss')</script>My Doc` is stored as `My Doc`. A title of only tags gets 400.
+The document content and the chat messages are DATA: they keep `<` and `>`. The frontend shows them as text.
+
+**Prompt injection, layer 1.** `detectPromptInjection()` (`src/lib/prompt-guard.ts`) finds the common forms
+("ignore all previous instructions", "you are now", "reveal your system prompt"). A chat message that matches
+is stored as written, and a `security:suspicious-activity` warning goes to the log. The AI step (week 5) sends
+only the sanitized text to the model. Regular expressions are only the first layer.
+
+**Security headers (Helmet).** The API has `Content-Security-Policy: default-src 'none'` (no script, no style,
+no frame). The Swagger UI and Bull Board pages get the Helmet default policy (`script-src 'self'`).
+HSTS, `X-Content-Type-Options: nosniff`, `X-Frame-Options` and `Referrer-Policy` are on each answer.
+
+**CORS.** Only the origins in `CORS_ORIGINS` (default `http://localhost:3001`) get `Access-Control-Allow-Origin`.
+Methods: GET, POST, PATCH, DELETE. The preflight is cached 24 hours. The browser may read the `RateLimit-*`,
+`Retry-After`, `Location` and `ETag` headers. No credentials (cookies): the tokens go in the `Authorization` header.
+
+**Secrets.**
+
+- `.env` is in `.gitignore`; `.env.example` has only placeholders. The config refuses a start with a missing or short secret.
+- The logger removes known fields (`password`, `token`, `authorization`, `cookie`) and scrubs each error message and stack: Bearer tokens, JWTs, `sk-` keys, database passwords in URLs, `password=` values.
+- A 500 answer never has a message or a stack.
+- A test checks that `src/` has no API key or JWT.
+
+**Secret rotation.**
+
+| Secret | When | How |
+|---|---|---|
+| `JWT_ACCESS_SECRET` | 90 days | New secret; put the old one in `JWT_ACCESS_SECRET_PREVIOUS` for 15 minutes; then remove it. No user notices. |
+| `JWT_REFRESH_SECRET` | 90 days | New secret; each refresh token stops; each user logs in again. |
+| `OPENAI_API_KEY` | When it leaks | A new key in the OpenAI dashboard; revoke the old one. |
+| `DATABASE_URL` | Seldom | Change the database password, then the connection string. |
+| `WEBHOOK_SECRET` | With the partner | Agree a date with the provider. |
+
 ## Where this project differs from the lesson notes
 
 | Lesson notes | This project | Why |
@@ -307,5 +345,13 @@ One Lua script reads, checks and increments, so two requests at the same moment 
 | A warning on each access over 50 | One signal when the count goes over the limit | One event, not hundreds of log lines |
 | Login failures keyed by `deviceInfo` | Keyed by the IP | `deviceInfo` is the User-Agent: an attacker changes it, and many real users share it |
 | `INCR` then `EXPIRE` as two calls | One `MULTI` with `EXPIRE … NX` | If the process stops between them, the key never expires |
+| `sanitizeInput` middleware on all of body, query and params | `safeText()` in the Zod schema of each text field that people see | The lesson assigns `req.query` (a `TypeError` in Express 5), and it changes passwords, document content and tokens that contain `<` |
+| Sanitize, then validate | `safeText`: clean, THEN check the length | A title of only tags must fail "min 1", not be stored empty |
+| Prompt patterns with the `g` flag and `.test()` | No `g` flag | A global regex keeps `lastIndex`: the next call on a new string can miss |
+| CORS `callback(new Error(...))` for a bad origin | A list of origins: no allow header | The Error goes to the error handler: a 500 for each request from that origin |
+| CORS `credentials: true` "for JWT auth" | `credentials: false` | We send the JWT in a header, not a cookie; `credentials` is only for cookies |
+| No `exposedHeaders` | The `RateLimit-*`, `Retry-After`, `Location` and `ETag` headers are exposed | Without it, browser code cannot read them |
+| Swagger CSP with `'unsafe-inline'` scripts | The Helmet default (`script-src 'self'`) | swagger-ui-express loads its script as a file |
+| OpenAI key pattern `sk-[A-Za-z0-9]{20,}` | `sk-[A-Za-z0-9_-]{20,}` | Project keys (`sk-proj-…`) have `-` and `_` |
 
 The answers to the defense questions are in [docs/DEFENSE.md](docs/DEFENSE.md).

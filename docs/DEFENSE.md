@@ -227,3 +227,21 @@ Short answers to the defense questions of each lesson, in my own words.
 **My change: fail open.** If Redis is down, the limiter lets the request through and logs an error. The other choice (refuse everything) would turn a Redis problem into a full outage.
 
 **My change: IPv6 /64.** One IPv6 customer usually gets a /64 network: billions of addresses. A key per address lets a client take a new address for each request and never hit the limit.
+
+## Week 4, day 3: security hardening
+
+**Why sanitize if Prisma already stops SQL injection?** They are different attacks. Prisma stops SQL injection: the input never becomes SQL. XSS is about the OUTPUT: a title with a `<script>` tag runs in the browser of the next person who sees it in an HTML page (an admin page, an email). Prisma stores that title without a problem.
+
+**Validation vs sanitization.** Validation (Zod) checks the shape and refuses bad input: a string, 1 to 500 characters, an email. Sanitization changes the content and removes the danger: the HTML tags. A valid string can still be dangerous. My order: remove the tags, THEN check the length.
+
+**Why not `origin: '*'`?** Then any web page can call our API from the browser of a user. With tokens in headers the risk is smaller, but a list of our own origins is the safe default. It also stops other sites from building on our API with our users' browsers.
+
+**What does `credentials: true` enable?** The browser sends cookies (and HTTP auth) with a cross-origin request, and the page can read the answer. We send the JWT in the `Authorization` header, so we do not need it. I keep it `false`: if we add a cookie later, no other site can use it.
+
+**Why `default-src 'none'` on an API?** The API serves JSON, not pages. It needs no script, style or frame. If an attacker gets HTML into an answer, the browser still runs nothing. The two HTML pages (Swagger UI, Bull Board) get their own, wider policy.
+
+**Why scrub error messages instead of not logging them?** The errors are what we need in an incident. A database error with the connection string is still useful without the password. So we keep the message and remove only the secret.
+
+**How to rotate the JWT access secret with zero downtime?** Set the new secret and put the old one in `JWT_ACCESS_SECRET_PREVIOUS`. New tokens use the new secret. Old tokens still pass with the previous secret until they expire (15 minutes). After 15 minutes, remove the old secret. No user must log in again.
+
+**Why is regex-based prompt injection defense not enough?** An attacker writes the same instruction in other words, in another language, in base64, or hides it inside an uploaded document. A list of patterns only catches the common forms. The real defense has layers: a strict system prompt, document text marked as data, a model with few tools and permissions, and checks on the output.

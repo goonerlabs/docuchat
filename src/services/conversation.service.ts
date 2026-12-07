@@ -1,6 +1,8 @@
 import { CACHE_TTL, cacheGetOrSet, cacheKeys } from "../lib/cache.js";
 import { NotFoundError, UnprocessableError } from "../lib/errors.js";
+import { SECURITY_EVENTS, type SuspiciousActivityEvent } from "../events/security.events.js";
 import { appEvents } from "../lib/events.js";
+import { detectPromptInjection } from "../lib/prompt-guard.js";
 import { conversationRepository } from "../repositories/conversation.repository.js";
 import { documentRepository } from "../repositories/document.repository.js";
 
@@ -76,6 +78,19 @@ export async function sendMessage(data: { conversationId: string; userId: string
   const conversation = await conversationRepository.findOwned(data.conversationId, data.userId);
   if (!conversation) throw new NotFoundError("Conversation not found");
   await checkDocument(data.documentId, data.userId);
+
+  // Prompt injection, layer 1 (week 4 day 3). The message is stored as the user wrote it (the
+  // audit needs the original). The AI step (week 5) sends check.sanitized to the model, never
+  // the raw text. A match is not refused: a pattern can match an honest question.
+  // The security listener writes the warning (no message text in the log: it can hold personal data).
+  const check = detectPromptInjection(data.content);
+  if (check.isSuspicious) {
+    appEvents.emit(SECURITY_EVENTS.SUSPICIOUS_ACTIVITY, {
+      kind: "prompt-injection",
+      userId: data.userId,
+      count: check.matched,
+    } satisfies SuspiciousActivityEvent);
+  }
 
   const result = await conversationRepository.addExchange({
     ...data,

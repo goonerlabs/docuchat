@@ -33,8 +33,18 @@ export function generateRefreshToken(user: TokenUser): string {
   );
 }
 
+// Secret rotation with no downtime: try the current secret, then the previous one (if set).
+// Only a bad SIGNATURE tries the previous secret; an expired token stays expired.
 export function verifyAccessToken(token: string): TokenPayload {
-  return jwt.verify(token, config.JWT_ACCESS_SECRET) as TokenPayload;
+  try {
+    return jwt.verify(token, config.JWT_ACCESS_SECRET) as TokenPayload;
+  } catch (err) {
+    const previous = config.JWT_ACCESS_SECRET_PREVIOUS;
+    if (previous && err instanceof jwt.JsonWebTokenError && err.message === "invalid signature") {
+      return jwt.verify(token, previous) as TokenPayload;
+    }
+    throw err;
+  }
 }
 
 export function verifyRefreshToken(token: string): TokenPayload {
