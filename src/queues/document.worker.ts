@@ -3,6 +3,8 @@ import { DOC_EVENTS } from "../events/document.events.js";
 import { estimateTokens, splitIntoChunks } from "../lib/chunker.js";
 import { appEvents } from "../lib/events.js";
 import { logger } from "../lib/logger.js";
+import { documentsProcessed } from "../lib/metrics.js";
+import { runWithContext } from "../lib/request-context.js";
 import { documentRepository } from "../repositories/document.repository.js";
 import { queueOptions } from "./connection.js";
 import { moveToDeadLetter } from "./dead-letter.queue.js";
@@ -14,7 +16,14 @@ export function isLastAttempt(job: Pick<Job, "attemptsMade" | "opts">): boolean 
 }
 
 // The work for one job: fetch -> chunk -> store -> status. Exported, so a unit test can call it.
-export async function processDocumentJob(job: Job<DocumentJobData>) {
+// The job runs in the context of the request that queued it: each log line of the job has the
+// same correlation ID as the upload request (a job from an old producer gets "job-<id>").
+export function processDocumentJob(job: Job<DocumentJobData>) {
+  const correlationId = job.data.correlationId ?? `job-${job.id}`;
+  return runWithContext({ correlationId, userId: job.data.userId }, () => processDocument(job));
+}
+
+async function processDocument(job: Job<DocumentJobData>) {
   const started = Date.now();
   const { documentId, userId } = job.data;
   logger.info({ event: "job:document:start", documentId, attempt: job.attemptsMade + 1 });
@@ -45,12 +54,14 @@ export async function processDocumentJob(job: Job<DocumentJobData>) {
       chunkCount: chunks.length,
       durationMs: Date.now() - started,
     });
+    documentsProcessed.inc({ status: "success" });
     return { skipped: false as const, chunks: chunks.length };
   } catch (err) {
     // Set "failed" ONLY on the last attempt (or a permanent error). Before that, BullMQ retries,
     // and the user must not see "failed" for a document that will be ready in 4 seconds.
     if (err instanceof UnrecoverableError || isLastAttempt(job)) {
       await documentRepository.setStatus(documentId, "failed", (err as Error).message);
+      documentsProcessed.inc({ status: "failed" }); // only the FINAL failure, not each retry
     } else {
       await documentRepository.setStatus(documentId, "pending");
     }

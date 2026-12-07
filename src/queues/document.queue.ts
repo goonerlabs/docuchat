@@ -1,10 +1,13 @@
 import { Queue } from "bullmq";
 import { config } from "../lib/config.js";
+import { getCorrelationId } from "../lib/request-context.js";
 import { queueOptions } from "./connection.js";
 
 export const DOCUMENT_QUEUE = "document-processing";
 
-export type DocumentJobData = { documentId: string; userId: string; queuedAt: number };
+// correlationId: the ID of the HTTP request that queued the job. The worker logs with it, so one
+// search finds the upload request AND its background processing (week 4 day 4).
+export type DocumentJobData = { documentId: string; userId: string; queuedAt: number; correlationId?: string };
 
 let queue: Queue<DocumentJobData> | undefined;
 
@@ -30,7 +33,7 @@ export function getDocumentQueue(): Queue<DocumentJobData> {
 export async function queueDocumentForProcessing(documentId: string, userId: string) {
   const job = await getDocumentQueue().add(
     "process-document",
-    { documentId, userId, queuedAt: Date.now() },
+    { documentId, userId, queuedAt: Date.now(), correlationId: getCorrelationId() },
     { jobId: `document-${documentId}` },
   );
   return job.id;

@@ -3,6 +3,7 @@ import { logger } from "../lib/logger.js";
 import { webhookEventRepository } from "../repositories/webhook-event.repository.js";
 import { handleWebhookEvent } from "../services/webhook.service.js";
 import { config } from "../lib/config.js";
+import { getCorrelationId, runWithContext } from "../lib/request-context.js";
 import { queueOptions } from "./connection.js";
 import { moveToDeadLetter } from "./dead-letter.queue.js";
 
@@ -29,13 +30,17 @@ export function getWebhookQueue(): Queue {
 
 // jobId = the event ID: two deliveries at the SAME moment make one job, not two.
 export async function queueWebhookEvent(eventId: string) {
-  await getWebhookQueue().add("process-webhook", { eventId }, { jobId: `webhook-${eventId}` });
+  await getWebhookQueue().add(
+    "process-webhook",
+    { eventId, correlationId: getCorrelationId() },
+    { jobId: `webhook-${eventId}` },
+  );
 }
 
 export function startWebhookWorker() {
-  const worker = new Worker<{ eventId: string }>(
+  const worker = new Worker<{ eventId: string; correlationId?: string }>(
     WEBHOOK_QUEUE,
-    async (job) => {
+    (job) => runWithContext({ correlationId: job.data.correlationId ?? `job-${job.id}` }, async () => {
       const event = await webhookEventRepository.findById(job.data.eventId);
       if (!event) throw new UnrecoverableError(`Webhook event ${job.data.eventId} not found`);
       if (event.processedAt) return { duplicate: true }; // done before: do nothing
@@ -49,7 +54,7 @@ export function startWebhookWorker() {
       // processedAt ONLY after the work succeeded. A failure leaves it null, so a retry runs again.
       await webhookEventRepository.markProcessed(event.id);
       return { duplicate: false };
-    },
+    }),
     { ...queueOptions(), concurrency: 5 },
   );
 

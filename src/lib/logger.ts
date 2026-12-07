@@ -1,5 +1,6 @@
 import pino from "pino";
 import { config } from "./config.js";
+import { requestContext } from "./request-context.js";
 import { scrubSecrets } from "./scrub.js";
 
 // Each "err" in a log line goes through this: the message and the stack lose any secret
@@ -40,6 +41,12 @@ export const logger = pino({
     censor: "[redacted]",
   },
   serializers: { err: errSerializer },
+  // Each line written while a request (or a job) runs gets its correlation ID and its user,
+  // with no change to the code that logs (week 4 day 4). One search by the ID gives the full story.
+  mixin() {
+    const ctx = requestContext.getStore();
+    return ctx ? { correlationId: ctx.correlationId, ...(ctx.userId ? { userId: ctx.userId } : {}) } : {};
+  },
   // Development: coloured text for people. Production: one JSON object for each line, for tools.
   transport:
     config.NODE_ENV === "development"

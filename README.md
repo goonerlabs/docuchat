@@ -22,6 +22,7 @@ This repository grows week by week. Each week builds on the last one.
 | 4, day 1 | Caching strategies | Redis cache-aside with stampede locks and versions, permissions / document / conversation-list caches, invalidation (awaited, in the repository, and by event), ETag + Cache-Control | Done |
 | 4, day 2 | Rate limiting and protection | Redis sliding-window limiter (Lua), tier limits, auth / API / upload / chat limiters, RateLimit-* + Retry-After, IPv6 /64 keys, fingerprint, scraping and login-failure detection | Done |
 | 4, day 3 | Security hardening | HTML stripped from titles and names (xss, in the Zod schemas), prompt-injection flags, strict CSP for the API, CORS allow-list, secret scrubbing in logs, zero-downtime JWT secret rotation | Done |
+| 4, day 4 | Observability | Correlation IDs (AsyncLocalStorage) in each log line and each queue job, one log line per request, Prometheus metrics (HTTP, cache, rate limits, queues, documents), liveness and readiness checks | Done |
 | 5 and later | RAG, agents | | Not started |
 
 ## The architecture
@@ -49,13 +50,13 @@ the conversation service owns the messages. There is no `ChunkService` and no `M
 
 | Folder | Contents |
 |---|---|
-| `src/routes/` | `auth`, `user`, `admin`, `document`, `conversation`, `webhook` (each with its `@openapi` comments) |
+| `src/routes/` | `auth`, `user`, `admin`, `document`, `conversation`, `webhook`, `health` (each with its `@openapi` comments) |
 | `src/controllers/` | One per route file. They read `req`, call a service, and answer with the envelope |
-| `src/services/` | `auth`, `user`, `rbac`, `document`, `conversation`, `webhook` |
-| `src/repositories/` | `user`, `refresh-token`, `usage-log`, `conversation`, `document`, `rbac`, `webhook-event` |
-| `src/middleware/` | `authenticate`, `authorize` (`requirePermission`), `validate`, `error-handler`, `verify-webhook`, `cache-control`, `rate-limit`, `abuse` |
+| `src/services/` | `auth`, `user`, `rbac`, `document`, `conversation`, `webhook`, `health` |
+| `src/repositories/` | `user`, `refresh-token`, `usage-log`, `conversation`, `document`, `rbac`, `webhook-event`, `health` |
+| `src/middleware/` | `authenticate`, `authorize` (`requirePermission`), `validate`, `error-handler`, `verify-webhook`, `cache-control`, `rate-limit`, `abuse`, `request-logger`, `metrics` |
 | `src/queues/` | The Redis connection, the document / webhook / dead-letter / embedding queues, the workers |
-| `src/lib/` | `config`, `logger`, `prisma`, `tokens`, `password`, `events`, `errors`, `http-response`, `rbac-definition`, `chunker`, `cache`, `rate-limiter`, `sanitize`, `prompt-guard`, `scrub` |
+| `src/lib/` | `config`, `logger`, `prisma`, `tokens`, `password`, `events`, `errors`, `http-response`, `rbac-definition`, `chunker`, `cache`, `rate-limiter`, `sanitize`, `prompt-guard`, `scrub`, `request-context`, `metrics` |
 | `src/lib/http/` | `client` (Axios factory + interceptors), `retry`, `breaker` (opossum), `openai.client` |
 | `src/config/` | `swagger` (the OpenAPI spec from the comments), `bull-board` (the queue dashboard) |
 | `src/events/` | `auth`, `admin`, `document` listeners (audit logs), `cache` (invalidation), `security` (login failures, suspicious activity) |
@@ -119,6 +120,9 @@ Every answer has the same envelope:
 | Method | Path | Permission | What it does |
 |---|---|---|---|
 | GET | `/health` | Public | `{ status, timestamp, environment }` |
+| GET | `/health/live` | Public | Liveness: `{ status, timestamp, uptimeSeconds }` |
+| GET | `/health/ready` | Public | Readiness: the database and Redis checks; **503** if one fails |
+| GET | `/metrics` | `METRICS_TOKEN` (open in development) | Prometheus metrics |
 | POST | `/api/v1/auth/register` | Public | Makes a user with the role `member` |
 | POST | `/api/v1/auth/login` | Public | `accessToken`, `refreshToken`, `user` |
 | POST | `/api/v1/auth/refresh` | Public | Two new tokens; the old refresh token stops |
@@ -300,6 +304,40 @@ Methods: GET, POST, PATCH, DELETE. The preflight is cached 24 hours. The browser
 | `DATABASE_URL` | Seldom | Change the database password, then the connection string. |
 | `WEBHOOK_SECRET` | With the partner | Agree a date with the provider. |
 
+## How observability works (week 4, day 4)
+
+**Logs (Pino).** One JSON line per log call in production, coloured text in development.
+The request logger (`src/middleware/request-logger.ts`) writes one line when each request ends:
+method, path (no query string), status, duration and user. The level follows the status:
+5xx = `error`, 4xx = `warn`, other = `info`.
+
+**Correlation IDs.** Each request gets an ID. A client may send its own short ID in `X-Correlation-Id`;
+the API sends the ID back in the same header. The ID lives in an `AsyncLocalStorage` context, and the
+logger adds it (and the user ID) to EACH line: in the services, the repositories and the event listeners.
+The upload puts the ID into the queue job, and the worker runs the job in the same context.
+One search for the ID gives the request AND its background job.
+
+**Metrics (prom-client).** `GET /metrics` gives the Prometheus text format.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `docuchat_http_requests_total` | Counter | `method`, `route`, `status_code` |
+| `docuchat_http_request_duration_seconds` | Histogram | `method`, `route` |
+| `docuchat_cache_operations_total` | Counter | `operation`, `result` (hit, miss, error) |
+| `docuchat_rate_limit_rejections_total` | Counter | `limiter` |
+| `docuchat_documents_processed_total` | Counter | `status` (success, failed) |
+| `docuchat_queue_jobs` | Gauge (read from Redis at each scrape) | `queue`, `state` |
+| `docuchat_process_*`, `docuchat_nodejs_*` | Default Node.js metrics | |
+
+The `route` label is the path with each ID replaced by `:id`. A request that matched no route gets `unmatched`.
+So the number of series stays small. `docuchat_documents_processed_total` counts in the process that runs
+the worker. With `RUN_WORKERS_IN_API=false`, the job counts in `docuchat_queue_jobs` still come from Redis.
+
+**Health checks.** `/health/live` checks nothing outside the process: a restart cannot repair a database.
+`/health/ready` checks the database (`SELECT 1`) and Redis (`PING`) in parallel, each with a 2-second timeout.
+If one fails, the answer is 503 and the load balancer sends the traffic to another instance.
+The error details go to the log, not into the answer.
+
 ## Where this project differs from the lesson notes
 
 | Lesson notes | This project | Why |
@@ -353,5 +391,14 @@ Methods: GET, POST, PATCH, DELETE. The preflight is cached 24 hours. The browser
 | No `exposedHeaders` | The `RateLimit-*`, `Retry-After`, `Location` and `ETag` headers are exposed | Without it, browser code cannot read them |
 | Swagger CSP with `'unsafe-inline'` scripts | The Helmet default (`script-src 'self'`) | swagger-ui-express loads its script as a file |
 | OpenAI key pattern `sk-[A-Za-z0-9]{20,}` | `sk-[A-Za-z0-9_-]{20,}` | Project keys (`sk-proj-…`) have `-` and `_` |
+| Winston | Pino (since week 2) | The same features (JSON, levels, redaction), and Pino is faster |
+| `correlationId` passed as a parameter into each service | `AsyncLocalStorage` + a Pino `mixin` | The services stay free of HTTP data, and no function can forget to pass the ID |
+| Any `X-Correlation-Id` from the client is used | Only a short, plain ID (`[A-Za-z0-9._:-]`, 64 max) | A client must not write long or broken text into our logs |
+| Path normalization with a UUID regex, `req.route` read at the start | IDs replaced at `finish`; `unmatched` for no route | Our IDs are CUIDs (the UUID regex never matches), and `req.route` is not known at the start |
+| The global prom-client registry | Our own `Registry` | Only our metrics, and no "already registered" error in tests |
+| A gauge changed by the worker | A gauge that reads the job counts from Redis at each scrape | Correct also when the worker is another process |
+| `/metrics` open | A token, or off in production | The metrics show the routes, the traffic and the error rates |
+| Readiness returns `error.message` | Only `ok`/`error` and the latency; the details go to the log | A message can show hosts and connection strings |
+| No timeout on a check | 2 s per check, checks in parallel | A hung database must not hang the probe |
 
 The answers to the defense questions are in [docs/DEFENSE.md](docs/DEFENSE.md).

@@ -245,3 +245,23 @@ Short answers to the defense questions of each lesson, in my own words.
 **How to rotate the JWT access secret with zero downtime?** Set the new secret and put the old one in `JWT_ACCESS_SECRET_PREVIOUS`. New tokens use the new secret. Old tokens still pass with the previous secret until they expire (15 minutes). After 15 minutes, remove the old secret. No user must log in again.
 
 **Why is regex-based prompt injection defense not enough?** An attacker writes the same instruction in other words, in another language, in base64, or hides it inside an uploaded document. A list of patterns only catches the common forms. The real defense has layers: a strict system prompt, document text marked as data, a model with few tools and permissions, and checks on the output.
+
+## Week 4, day 4: observability
+
+**Why structured JSON logs?** Each field can be searched, counted and alerted on: "each error of user abc-123 in the last hour". A sentence like "User abc-123 uploaded xyz" is only text: a tool cannot filter on the user.
+
+**Why log levels?** Production must show the problems, not the noise. At level `info`, the `debug` lines are not written: less disk, less cost, and the errors are easy to find. In development I turn on `debug`.
+
+**What is a correlation ID?** One ID for one request. Each log line of that request has it: the route, the service, the cache, the queue job. A user gives me the ID from the `X-Correlation-Id` header, and one search shows the full story. Without it, the lines of 100 parallel requests are mixed, and I cannot tell which line belongs to which request.
+
+**Counter, gauge, histogram.** A counter only goes up (requests, errors); Prometheus computes the rate. A gauge goes up and down (jobs in the queue, memory). A histogram puts each value in a bucket (request time), so I can compute p50, p95 and p99. An average hides the slow 1 %.
+
+**Why normalize the paths?** Each label value is a separate time series in Prometheus. With the raw path, each document ID makes a new series: thousands of series, and Prometheus runs out of memory (cardinality explosion). `/documents/:id` is one series for all documents. A random 404 URL gets the one label `unmatched`.
+
+**Liveness vs readiness.** Liveness: is the process alive? If not, restart it. Readiness: can it serve now? If not, send no traffic, but do not restart. If the database is down, a restart of each API instance does not help and makes the outage worse; so liveness does not check the database.
+
+**Why is a health check that always says 200 worse than none?** It lies. The load balancer sends traffic to an instance that cannot reach the database, and each user gets errors. With no check, at least nobody trusts it.
+
+**Why are correlation IDs "80 % of the value for 20 % of the effort"?** With one ID in each log line, I can follow a request through the API and the worker. Full OpenTelemetry adds spans with exact times for each step and a timeline view, but it needs an SDK, a collector and a tracing backend. For one API and one worker, the ID answers most incident questions.
+
+**My change: AsyncLocalStorage.** The lesson passes the ID as a parameter into each service. Then each function must remember it, and the services carry an HTTP detail. With `AsyncLocalStorage`, the request logger sets the context once, and the logger adds the ID to each line by itself. The worker runs each job in the context of the request that queued it.

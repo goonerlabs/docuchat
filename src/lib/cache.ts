@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { Redis } from "ioredis";
 import { config } from "./config.js";
 import { logger } from "./logger.js";
+import { cacheOperations } from "./metrics.js";
 
 // The Redis cache (week 4 day 1). The same Redis server as BullMQ, but a SEPARATE connection:
 // - BullMQ needs maxRetriesPerRequest: null (its blocking commands wait for ever).
@@ -101,9 +102,11 @@ async function writeEntry<T>(key: string, versionKey: string, version: number, v
 export async function cacheGet<T>(key: string, options: CacheOptions<T> = {}): Promise<T | null> {
   try {
     const entry = await readEntry<T>(key, options.versionKey ?? versionKeyOf(key));
+    cacheOperations.inc({ operation: "get", result: entry.hit ? "hit" : "miss" });
     if (!entry.hit) return null;
     return options.revive ? options.revive(entry.value) : entry.value;
   } catch (err) {
+    cacheOperations.inc({ operation: "get", result: "error" });
     logger.warn({ event: "cache:read-failed", key, err: (err as Error).message });
     return null;
   }
@@ -196,12 +199,14 @@ export async function cacheGetOrSet<T>(
   let version: number;
   try {
     const first = await readEntry<T>(key, versionKey);
+    cacheOperations.inc({ operation: "get", result: first.hit ? "hit" : "miss" });
     if (first.hit) {
       logger.debug({ event: "cache:hit", key });
       return revive(first.value);
     }
     version = first.version;
   } catch (err) {
+    cacheOperations.inc({ operation: "get", result: "error" });
     logger.warn({ event: "cache:read-failed", key, err: (err as Error).message });
     return fetch();
   }

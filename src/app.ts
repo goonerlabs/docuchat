@@ -13,16 +13,22 @@ import "./events/security.events.js";
 import { createBullBoardRouter } from "./config/bull-board.js";
 import { swaggerSpec } from "./config/swagger.js";
 import { config } from "./lib/config.js";
-import { logger } from "./lib/logger.js";
+import { registerQueuesForMetrics } from "./lib/metrics.js";
 import { attachFingerprint } from "./middleware/abuse.js";
 import { authenticate } from "./middleware/authenticate.js";
 import { noStore, privateRevalidate } from "./middleware/cache-control.js";
 import { requirePermission } from "./middleware/authorize.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
+import { metricsMiddleware } from "./middleware/metrics.js";
+import { requestLogger } from "./middleware/request-logger.js";
+import { getDeadLetterQueue } from "./queues/dead-letter.queue.js";
+import { getDocumentQueue } from "./queues/document.queue.js";
+import { getWebhookQueue } from "./queues/webhook.queue.js";
 import { adminRoutes } from "./routes/admin.routes.js";
 import { authRoutes } from "./routes/auth.routes.js";
 import { conversationRoutes } from "./routes/conversation.routes.js";
 import { documentRoutes } from "./routes/document.routes.js";
+import { healthRoutes } from "./routes/health.routes.js";
 import { userRoutes } from "./routes/user.routes.js";
 import { webhookRoutes } from "./routes/webhook.routes.js";
 
@@ -30,6 +36,13 @@ const app = express();
 
 // req.ip is the key of the IP rate limits. Behind N proxies, Express must read X-Forwarded-For.
 app.set("trust proxy", config.TRUST_PROXY);
+
+// === OBSERVABILITY FIRST (week 4 day 4): each answer, even a refused one, has a correlation ID,
+// a log line and a metric. ===
+app.use(requestLogger);
+app.use(metricsMiddleware);
+// The queue gauges read the job counts from Redis when Prometheus reads /metrics.
+registerQueuesForMetrics(() => [getDocumentQueue(), getWebhookQueue(), getDeadLetterQueue()]);
 
 // === SECURITY HEADERS (week 4 day 3) ===
 // The API answers JSON only, so its Content Security Policy allows NOTHING: no script, no style,
@@ -54,9 +67,17 @@ app.use(
   cors({
     origin: config.CORS_ORIGINS,
     methods: ["GET", "POST", "PATCH", "DELETE"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Correlation-Id"],
     // Without this list, browser code cannot READ these headers (only the "simple" ones).
-    exposedHeaders: ["RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset", "Retry-After", "Location", "ETag"],
+    exposedHeaders: [
+      "RateLimit-Limit",
+      "RateLimit-Remaining",
+      "RateLimit-Reset",
+      "Retry-After",
+      "Location",
+      "ETag",
+      "X-Correlation-Id",
+    ],
     // false: the tokens go in the Authorization header, not in cookies. "credentials: true" is only
     // for cookies; it would let a page send our cookies cross-origin if we add some later.
     credentials: false,
@@ -65,12 +86,6 @@ app.use(
 );
 
 app.use(attachFingerprint); // a hash of the IP and some headers, for the abuse logs
-
-// === REQUEST LOGGING (before the routes, so each request is in the log) ===
-app.use((req, _res, next) => {
-  logger.info({ event: "http:request", method: req.method, url: req.url, ip: req.ip });
-  next();
-});
 
 // === WEBHOOKS: RAW body, BEFORE express.json() ===
 // The signature is over the original bytes. express.json() would parse them and lose them.
@@ -85,6 +100,9 @@ app.use(express.json({ limit: "1.5mb" }));
 app.get("/health", (_req, res) => {
   res.json({ status: "ok", timestamp: new Date().toISOString(), environment: config.NODE_ENV });
 });
+
+// Liveness, readiness (database + Redis) and the Prometheus metrics. No authentication.
+app.use(healthRoutes);
 
 // === API DOCUMENTATION ===
 app.get("/api-docs.json", (_req, res) => {

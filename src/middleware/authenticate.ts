@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { AppError, UnauthorizedError } from "../lib/errors.js";
+import { requestContext } from "../lib/request-context.js";
 import { verifyAccessToken } from "../lib/tokens.js";
 
 // Always the first middleware on a protected route.
@@ -21,6 +22,9 @@ export function authenticate(req: Request, _res: Response, next: NextFunction) {
     }
 
     req.user = { id: payload.sub, tier: payload.tier };
+    // From now on, each log line of this request also has the user ID.
+    const ctx = requestContext.getStore();
+    if (ctx) ctx.userId = payload.sub;
     next();
   } catch (err) {
     if (err instanceof AppError) throw err;

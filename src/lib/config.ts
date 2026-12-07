@@ -48,6 +48,10 @@ const envSchema = z
     // A number too high lets a client forge X-Forwarded-For and get a new counter each time.
     TRUST_PROXY: z.coerce.number().int().min(0).default(0),
 
+    // GET /metrics (week 4 day 4): with a token, Prometheus must send "Authorization: Bearer <token>".
+    // With no token, /metrics is open in development and test, and OFF (404) in production.
+    METRICS_TOKEN: z.string().min(16, "METRICS_TOKEN must be at least 16 characters").optional(),
+
     // CORS (week 4 day 3): the browser origins that may call the API, separated by commas.
     // Each one is an exact origin (scheme + host + port), never "*".
     CORS_ORIGINS: z

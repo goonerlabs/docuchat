@@ -4,6 +4,7 @@ import { getCacheRedis } from "../lib/cache.js";
 import { config } from "../lib/config.js";
 import { TooManyRequestsError } from "../lib/errors.js";
 import { logger } from "../lib/logger.js";
+import { rateLimitRejections } from "../lib/metrics.js";
 import { hitSlidingWindow, ipKey } from "../lib/rate-limiter.js";
 
 // Redis-backed rate limiting (week 4 day 2). The counters are in Redis, not in memory:
@@ -67,6 +68,7 @@ export function createRateLimiter(options: LimiterOptions) {
     if (!result.allowed) {
       // Retry-After in SECONDS: the same header that our HTTP client reads (week 3 day 4).
       res.set("Retry-After", String(result.retryAfterSeconds));
+      rateLimitRejections.inc({ limiter: options.name });
       logger.warn({ event: "rate-limit:refused", limiter: options.name, key: options.key(req), limit });
       throw new TooManyRequestsError(options.message, result.retryAfterSeconds);
     }
