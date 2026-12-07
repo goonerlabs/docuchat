@@ -1,13 +1,16 @@
 import request from "supertest";
 import { app } from "../src/app.js";
+import { cacheDelPattern } from "../src/lib/cache.js";
 import { prisma } from "../src/lib/prisma.js";
 import { rbacRepository } from "../src/repositories/rbac.repository.js";
 
 // Empty each table. Deleting the users also deletes their rows in the other tables (cascade).
 // The roles and permissions stay: the global setup seeded them.
+// The cache and the rate-limit counters (prefix "docuchat-test:app:") are emptied too.
 export async function resetDatabase() {
   await prisma.webhookEvent.deleteMany();
   await prisma.user.deleteMany();
+  await cacheDelPattern("*");
 }
 
 // A listener runs after the response. Wait until its result is in the database.

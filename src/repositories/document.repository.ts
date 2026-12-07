@@ -1,5 +1,21 @@
-import type { Prisma } from "../generated/prisma/client.js";
+import type { Document, Prisma } from "../generated/prisma/client.js";
+import { CACHE_TTL, cacheDel, cacheGetOrSet, cacheKeys } from "../lib/cache.js";
 import { prisma } from "../lib/prisma.js";
+
+// JSON has no Date type. After a read from the cache, make the Date fields Dates again.
+function reviveDocument(doc: Document): Document {
+  return {
+    ...doc,
+    createdAt: new Date(doc.createdAt),
+    updatedAt: new Date(doc.updatedAt),
+    deletedAt: doc.deletedAt ? new Date(doc.deletedAt) : null,
+  };
+}
+
+// The cache of ONE document (doc:{id}) lives in the repository, next to the writes. Each write
+// below deletes it. The worker (maybe in another process) changes the status with these same
+// functions, so no write can forget the invalidation.
+const invalidate = (id: string) => cacheDel(cacheKeys.document(id));
 
 export type DocumentListFilter = {
   userId?: string; // undefined = all users (only for a user with "users:manage")
@@ -31,6 +47,17 @@ export const documentRepository = {
   // A soft-deleted document is "not found" for each normal query.
   async findActiveById(id: string) {
     return prisma.document.findFirst({ where: { id, deletedAt: null } });
+  },
+
+  // The same as findActiveById, through the cache (cache-aside, 10 minutes).
+  // A "not found" is not cached: the next request asks the database again.
+  async findActiveByIdCached(id: string) {
+    return cacheGetOrSet<Document | null>(
+      cacheKeys.document(id),
+      CACHE_TTL.DOCUMENT,
+      () => documentRepository.findActiveById(id),
+      { revive: (doc) => doc && reviveDocument(doc) },
+    );
   },
 
   async findById(id: string) {
@@ -68,26 +95,34 @@ export const documentRepository = {
   },
 
   async updateTitle(id: string, title: string) {
-    return prisma.document.update({ where: { id }, data: { title }, select: listSelect });
+    const doc = await prisma.document.update({ where: { id }, data: { title }, select: listSelect });
+    await invalidate(id);
+    return doc;
   },
 
   // Soft delete: the row and its chunks stay. Every query filters on deletedAt = null.
   async softDelete(id: string, deletedBy: string) {
-    return prisma.document.update({ where: { id }, data: { deletedAt: new Date(), deletedBy } });
+    const doc = await prisma.document.update({ where: { id }, data: { deletedAt: new Date(), deletedBy } });
+    await invalidate(id);
+    return doc;
   },
 
   async restore(id: string) {
-    return prisma.document.update({ where: { id }, data: { deletedAt: null, deletedBy: null }, select: listSelect });
+    const doc = await prisma.document.update({ where: { id }, data: { deletedAt: null, deletedBy: null }, select: listSelect });
+    await invalidate(id);
+    return doc;
   },
 
   async setStatus(id: string, status: string, error: string | null = null) {
-    return prisma.document.update({ where: { id }, data: { status, error } });
+    const doc = await prisma.document.update({ where: { id }, data: { status, error } });
+    await invalidate(id);
+    return doc;
   },
 
   // The chunks and the "ready" status in ONE transaction.
   // The delete first makes the job IDEMPOTENT: a retry replaces the chunks, it does not add copies.
   async replaceChunks(documentId: string, chunks: { content: string; tokenCount: number }[]) {
-    return prisma.$transaction(async (tx) => {
+    const doc = await prisma.$transaction(async (tx) => {
       await tx.chunk.deleteMany({ where: { documentId } });
       await tx.chunk.createMany({
         data: chunks.map((c, index) => ({ documentId, index, content: c.content, tokenCount: c.tokenCount })),
@@ -97,5 +132,8 @@ export const documentRepository = {
         data: { status: "ready", chunkCount: chunks.length, error: null },
       });
     });
+    // AFTER the commit: a delete before the commit lets a reader cache the old row again.
+    await invalidate(documentId);
+    return doc;
   },
 };

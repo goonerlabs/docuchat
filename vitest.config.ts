@@ -14,6 +14,7 @@ export default defineConfig({
         process.env.TEST_DATABASE_URL ?? "postgresql://docuchat:docuchat@localhost:5442/docuchat_test",
       REDIS_URL: process.env.TEST_REDIS_URL ?? "redis://127.0.0.1:6389/1",
       QUEUE_PREFIX: "docuchat-test",
+      REDIS_KEY_PREFIX: "docuchat-test:app:",
       QUEUE_BACKOFF_MS: "50",
       RUN_WORKERS_IN_API: "false",
       JWT_ACCESS_SECRET: "test-access-secret-test-access-secret-0001",

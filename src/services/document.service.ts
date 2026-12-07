@@ -20,7 +20,9 @@ function slugFilename(title: string) {
 // Ownership check. For a document of another user we say 404, NOT 403:
 // 403 tells an attacker "this ID exists". 404 tells nothing.
 async function findOwned(documentId: string, actor: Actor) {
-  const doc = await documentRepository.findActiveById(documentId);
+  // Through the cache: the status poll and the reads of one document are frequent.
+  // The ownership check runs on the cached row too: the cache never skips the access rule.
+  const doc = await documentRepository.findActiveByIdCached(documentId);
   if (!doc || (doc.userId !== actor.id && !seesAll(actor))) {
     throw new NotFoundError("Document not found");
   }

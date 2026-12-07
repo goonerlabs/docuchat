@@ -30,6 +30,10 @@ const envSchema = z
       .enum(["true", "false"])
       .default("true")
       .transform((v) => v === "true"),
+    // Each cache and rate-limit key starts with this prefix (week 4). The BullMQ keys start with
+    // QUEUE_PREFIX + ":", so this prefix has its own sub-space ("app:"): a pattern delete of the
+    // cache ("docuchat:app:*") never touches a queue.
+    REDIS_KEY_PREFIX: z.string().default("docuchat:app:"),
 
     // External APIs (week 2 day 4). OpenAI is necessary from week 4.
     OPENAI_API_KEY: z.string().optional(),

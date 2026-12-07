@@ -19,7 +19,8 @@ This repository grows week by week. Each week builds on the last one.
 | 3, day 2 | Multi-entity business logic | Aggregates, documents and conversations, pagination + filters + search + sort, transactions, soft delete, audit events | Done |
 | 3, day 3 | Queue architecture | Redis + BullMQ, the document worker, exponential backoff, idempotent jobs, a dead letter queue, progress, Bull Board | Done |
 | 3, day 4 | External API integration | Axios client per service, timeouts, interceptors, retry with Retry-After, circuit breaker (opossum), signed webhooks, idempotency, rate-limit headers | Done |
-| 4 and later | Caching, rate limiting, security, RAG, agents | | Not started |
+| 4, day 1 | Caching strategies | Redis cache-aside with stampede locks and versions, permissions / document / conversation-list caches, invalidation (awaited, in the repository, and by event), ETag + Cache-Control | Done |
+| 5 and later | RAG, agents | | Not started |
 
 ## The architecture
 
@@ -50,12 +51,12 @@ the conversation service owns the messages. There is no `ChunkService` and no `M
 | `src/controllers/` | One per route file. They read `req`, call a service, and answer with the envelope |
 | `src/services/` | `auth`, `user`, `rbac`, `document`, `conversation`, `webhook` |
 | `src/repositories/` | `user`, `refresh-token`, `usage-log`, `conversation`, `document`, `rbac`, `webhook-event` |
-| `src/middleware/` | `authenticate`, `authorize` (`requirePermission`), `validate`, `error-handler`, `verify-webhook` |
+| `src/middleware/` | `authenticate`, `authorize` (`requirePermission`), `validate`, `error-handler`, `verify-webhook`, `cache-control` |
 | `src/queues/` | The Redis connection, the document / webhook / dead-letter / embedding queues, the workers |
-| `src/lib/` | `config`, `logger`, `prisma`, `tokens`, `password`, `events`, `errors`, `http-response`, `rbac-definition`, `chunker` |
+| `src/lib/` | `config`, `logger`, `prisma`, `tokens`, `password`, `events`, `errors`, `http-response`, `rbac-definition`, `chunker`, `cache` |
 | `src/lib/http/` | `client` (Axios factory + interceptors), `retry`, `breaker` (opossum), `openai.client` |
 | `src/config/` | `swagger` (the OpenAPI spec from the comments), `bull-board` (the queue dashboard) |
-| `src/events/` | `auth`, `admin`, `document` listeners (audit logs) |
+| `src/events/` | `auth`, `admin`, `document` listeners (audit logs), `cache` (invalidation) |
 | `src/schemas/` | Zod schemas, each `{ body?, query?, params? }` |
 | `src/server.ts` / `src/worker.ts` | The API process / the worker process |
 | `prisma/` | `schema.prisma`, the migrations, `seed.ts` (roles, permissions, optional admin) |
@@ -212,6 +213,27 @@ Each listener runs in a `try/catch` wrapper. A failed side effect never fails th
 Webhooks use the same pattern: check the signature, record the event, queue it, answer 202.
 The `webhook-processing` worker does the work and sets `processedAt` only after it succeeds.
 
+## How the cache works (week 4, day 1)
+
+The cache is Redis: the same server as the queues, but its own connection (`src/lib/cache.ts`).
+The cache connection fails fast (1 retry, 1 s). If Redis is down, each read goes to the database.
+
+| Data | Key | TTL | Invalidation |
+|---|---|---|---|
+| Permissions of a user | `permissions:{userId}` | 5 min | The rbac service awaits it after each role change |
+| One document | `doc:{documentId}` | 10 min | Each write in the document repository (also the worker writes) |
+| A page of the conversation list | `conv:{userId}:list:{page}:{limit}` | 2 min | The `conversation:changed` event bumps the version of all pages |
+| Embeddings, RAG answers | `embed:{hash}`, `rag:{hash}` | 7 days, 1 hour | Keys and TTLs ready for week 5 |
+
+Each key has the prefix `REDIS_KEY_PREFIX` (default `docuchat:app:`). Look at them with
+`redis-cli -p 6389 --scan --pattern 'docuchat:app:*'`.
+
+- **Cache-aside.** `cacheGetOrSet(key, ttl, fetch)` reads Redis. On a miss, it reads the database and stores the result.
+- **Stampede lock.** On a miss, only one request takes the lock (`SET NX PX`) and reads the database. The others wait in steps of 50 ms. The lock is released only by its owner (a Lua compare-and-delete).
+- **Versions.** Each value holds the version of its data. An invalidation deletes the key and increases the version. A slow request that read the old data before the change cannot put it back into the cache.
+- **`cacheDelPattern`** uses `SCAN`, never `KEYS`, and handles the `keyPrefix` correctly.
+- **HTTP.** `/api/v1/auth` answers have `Cache-Control: no-store`. The other API answers have `private, no-cache` and `Vary: Authorization`. Express makes the ETag. A GET with a matching `If-None-Match` gets `304` and no body.
+
 ## Where this project differs from the lesson notes
 
 | Lesson notes | This project | Why |
@@ -241,5 +263,13 @@ The `webhook-processing` worker does the work and sets `processedAt` only after 
 | `parseInt(Retry-After)` | Seconds OR an HTTP date, capped at 60 s | A date gives `NaN`, and `setTimeout(NaN)` waits 0 ms |
 | The breaker counts every error | `errorFilter`: a 4xx does not count | A bad request from us is not an outage of the other service |
 | Upload: queue error leaves the document `pending` | The document goes `failed`, the API answers 503 | Nothing stays `pending` for ever when Redis is down |
+| Cache `keyPrefix: 'docuchat:'` | `docuchat:app:` | The BullMQ keys also start with `docuchat:`; a pattern delete of the cache must not touch them |
+| `cacheDelPattern`: SCAN with the bare pattern, then `del(key)` | The prefix is added to the pattern and removed before `DEL` | ioredis does not prefix a SCAN pattern, and it prefixes `DEL` again: the lesson code deletes nothing |
+| Stampede lock: `del(lockKey)` at the end | Delete only if the lock still has our token | After a slow fetch the lock can belong to another request |
+| Stampede: wait 100 ms once, then everyone reads the database | Wait up to 1 s in steps of 50 ms | One wait is shorter than a slow query, so the stampede still happens |
+| Cache-aside with no version | Each value carries the version of its data | A read that started before an invalidation could write stale permissions back for 5 minutes |
+| Permissions invalidated by an event listener | The rbac service awaits the invalidation | A listener runs after the answer and hides its errors; a revoked role must stop at once |
+| `doc:deleted` listener clears the document | Each write in the document repository clears it | The worker changes the status too; only the repository sees every write |
+| Own `conditionalGet` middleware with `===` | The ETag and `304` of Express | Express already does it, and it handles a list of ETags and weak ETags |
 
 The answers to the defense questions are in [docs/DEFENSE.md](docs/DEFENSE.md).

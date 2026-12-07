@@ -7,12 +7,14 @@ import swaggerUi from "swagger-ui-express";
 import "./events/auth.events.js";
 import "./events/admin.events.js";
 import "./events/document.events.js";
+import "./events/cache.events.js";
 
 import { createBullBoardRouter } from "./config/bull-board.js";
 import { swaggerSpec } from "./config/swagger.js";
 import { config } from "./lib/config.js";
 import { logger } from "./lib/logger.js";
 import { authenticate } from "./middleware/authenticate.js";
+import { noStore, privateRevalidate } from "./middleware/cache-control.js";
 import { requirePermission } from "./middleware/authorize.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
 import { adminRoutes } from "./routes/admin.routes.js";
@@ -64,11 +66,13 @@ if (config.NODE_ENV === "development") {
 
 // === API v1 ===
 // A breaking change later goes to /api/v2, and v1 stays for the old clients until its sunset date.
-app.use("/api/v1/auth", authRoutes);
-app.use("/api/v1/users", userRoutes);
-app.use("/api/v1/admin", adminRoutes);
-app.use("/api/v1/documents", documentRoutes);
-app.use("/api/v1/conversations", conversationRoutes);
+// Cache-Control: the auth answers hold tokens (no-store); each other answer is private and is
+// revalidated with its ETag (see middleware/cache-control.ts).
+app.use("/api/v1/auth", noStore, authRoutes);
+app.use("/api/v1/users", privateRevalidate, userRoutes);
+app.use("/api/v1/admin", privateRevalidate, adminRoutes);
+app.use("/api/v1/documents", privateRevalidate, documentRoutes);
+app.use("/api/v1/conversations", privateRevalidate, conversationRoutes);
 
 // === 404 for an unknown route, then the ERROR HANDLER (must be the LAST middleware) ===
 app.use(notFoundHandler);

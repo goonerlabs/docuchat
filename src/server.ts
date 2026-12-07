@@ -1,4 +1,5 @@
 import { app } from "./app.js";
+import { closeCacheRedis } from "./lib/cache.js";
 import { config } from "./lib/config.js";
 import { logger } from "./lib/logger.js";
 import { prisma } from "./lib/prisma.js";
@@ -19,6 +20,7 @@ function shutdown(signal: string) {
   server.close(async () => {
     if (config.RUN_WORKERS_IN_API) await stopWorkers();
     await closeRedisConnection();
+    await closeCacheRedis();
     await prisma.$disconnect();
     process.exit(0);
   });

@@ -5,6 +5,7 @@ import { app } from "../src/app.js";
 import { config } from "../src/lib/config.js";
 import { prisma } from "../src/lib/prisma.js";
 import { hashToken } from "../src/lib/tokens.js";
+import { invalidateUserPermissions } from "../src/services/rbac.service.js";
 import { conversationRepository } from "../src/repositories/conversation.repository.js";
 import { usageLogRepository } from "../src/repositories/usage-log.repository.js";
 import { resetDatabase, waitFor } from "./helpers.js";
@@ -230,8 +231,10 @@ describe("protected routes", () => {
     expect(asUser.status).toBe(403);
 
     // The permissions come from the database on EACH request: the SAME token works after the change.
+    // A direct database write skips the rbac service, so it must clear the permissions cache itself.
     const admin = await prisma.role.findUniqueOrThrow({ where: { name: "admin" } });
     await prisma.userRole.create({ data: { userId: session.userId, roleId: admin.id } });
+    await invalidateUserPermissions(session.userId);
     const asAdmin = await request(app)
       .get("/api/v1/admin/users")
       .set("Authorization", `Bearer ${session.accessToken}`);

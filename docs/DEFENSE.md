@@ -183,3 +183,25 @@ Short answers to the defense questions of each lesson, in my own words.
 **Why `processedAt` only after success?** A failed run leaves it null, so a retry does the work again. If I set it first, a failure would mark an event done that never happened.
 
 **My change: a queue for the webhook work.** After the 202 the provider will NOT send again. If the work ran in the request and failed, the event would be lost. The job in Redis survives a crash and retries.
+
+## Week 4, day 1: caching
+
+**Why a separate Redis connection for the cache?** BullMQ needs `maxRetriesPerRequest: null`: its blocking commands wait for ever. A cache read must fail fast. My cache connection gives up after one retry and one second, and the code reads the database. A slow cache is worse than no cache.
+
+**Why cache-aside and not read-through or write-through?** Cache-aside needs no special cache layer. The code decides what to cache and when. Write-through writes each change to the cache and the database: slower writes, and many values that nobody reads. DocuChat reads much more than it writes, and a short stale window is acceptable.
+
+**Why SCAN and not KEYS?** Redis runs one command at a time. `KEYS` reads the whole keyspace in one step, so every other client waits. `SCAN` reads it in small batches, and other commands run between the batches.
+
+**What is a cache stampede?** A popular key expires, and 200 requests miss at the same moment. All 200 run the same expensive query. With the lock, one request reads the database and the other 199 wait and then read the cache. The lock expires after 5 s, so a crashed holder cannot block the key for ever.
+
+**no-cache vs no-store.** `no-cache`: you may keep a copy, but you must ask the server first (with the ETag; the answer is often `304` and no body). `no-store`: keep nothing, not even in the browser. Tokens and passwords get `no-store`.
+
+**Why 5 minutes for permissions and 7 days for embeddings?** The TTL is the longest time that a stale value is acceptable. Permissions are security data: short. An embedding of the same text never changes: long. (For permissions I also invalidate at once.)
+
+**Why TTL AND invalidation?** Invalidation is the fast path: a change is visible at once. TTL is the safety net: if an invalidation is lost (Redis error, a direct database write), the stale value lives at most one TTL.
+
+**What not to cache.** Data that changes on each request (the messages of an active chat). Data that is cheap to compute (the JWT check: local crypto, no database). Data with its own store (BullMQ job state). Personal data in a shared cache with no user in the key.
+
+**My change: a version in each value.** Request A misses and reads the database. Then an admin revokes a role and deletes the key. Then A writes the OLD permissions to the cache: stale for 5 minutes. With a version number, A writes the old version, and the next read sees that the version is old and treats it as a miss. A test checks this race.
+
+**My change: awaited invalidation for permissions.** An event listener runs after the answer, and `safeListener` hides its errors. For a revoked admin role, "maybe in a few minutes" is not acceptable, so the service waits for the delete before it answers.
