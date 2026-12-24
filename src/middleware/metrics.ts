@@ -8,7 +8,7 @@ export function metricsMiddleware(req: Request, res: Response, next: NextFunctio
   if (req.path === "/metrics") return next(); // the scrape itself is not traffic
   const end = httpRequestDuration.startTimer();
   res.on("finish", () => {
-    const route = routeLabel(Boolean(req.route), req.originalUrl.split("?")[0] ?? "");
+    const route = routeLabel(req.route?.path, req.originalUrl.split("?")[0] ?? "");
     httpRequestsTotal.inc({ method: req.method, route, status_code: String(res.statusCode) });
     end({ method: req.method, route });
   });

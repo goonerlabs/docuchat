@@ -1,4 +1,7 @@
+import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
+
+const isUniqueViolation = (err: unknown) => err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002";
 
 // Layer 4: the only layer that talks to the database.
 // Each function does one database operation. Prisma sends each value as a parameter,
@@ -18,13 +21,18 @@ export const userRepository = {
 
   // Registration: the user AND the default role in ONE transaction.
   // Without it, a crash between the two writes leaves a user with no role (no access at all).
+  // Null: the email is taken (another registration won the race after the check of the service).
   async createWithDefaultRole(data: { name: string; email: string; passwordHash: string }) {
-    return prisma.$transaction(async (tx) => {
+    const create = prisma.$transaction(async (tx) => {
       const user = await tx.user.create({ data });
       const role = await tx.role.findFirst({ where: { isDefault: true } });
       if (!role) throw new Error("No default role. Run the seed (npm run db:seed).");
       await tx.userRole.create({ data: { userId: user.id, roleId: role.id } });
       return { ...user, roles: [role.name] };
+    });
+    return create.catch((err: unknown) => {
+      if (isUniqueViolation(err)) return null;
+      throw err;
     });
   },
 

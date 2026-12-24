@@ -1,3 +1,4 @@
+import { STATUS_CODES } from "node:http";
 import type { NextFunction, Request, Response } from "express";
 import { AppError } from "../lib/errors.js";
 import { logger } from "../lib/logger.js";
@@ -34,13 +35,29 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     return;
   }
 
-  // 3. Programming error (a bug). The full error goes to the log at "error" level.
+  // 3. Other request faults that Express and body-parser find: a bad "%" in the URL, an unknown
+  //    Content-Encoding. Only THEIR errors: an error of our own HTTP client also has a "status".
+  const status = requestFaultStatus(err);
+  if (status) {
+    const message = STATUS_CODES[status] ?? "Bad Request";
+    res.status(status).json({ success: false, error: { code: message.toUpperCase().replace(/[^A-Z]+/g, "_"), message } });
+    return;
+  }
+
+  // 4. Programming error (a bug). The full error goes to the log at "error" level.
   //    The client gets NO detail: a stack or a SQL message can show our internals to an attacker.
   logger.error({ event: "http:unhandled-error", method: req.method, url: req.originalUrl, err });
   res.status(500).json({
     success: false,
     error: { code: "INTERNAL_ERROR", message: "An unexpected error occurred" },
   });
+}
+
+/** The 4xx status of an error from Express itself (URIError) or from http-errors ("expose": true). */
+function requestFaultStatus(err: unknown): number | undefined {
+  const { status, expose } = (err ?? {}) as { status?: number; expose?: boolean };
+  const isRequestFault = err instanceof URIError || expose === true;
+  return isRequestFault && status !== undefined && status >= 400 && status < 500 ? status : undefined;
 }
 
 // For a URL that no route knows. Mounted after all routes and before errorHandler.

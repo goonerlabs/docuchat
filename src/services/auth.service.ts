@@ -30,6 +30,8 @@ function toPublicUser(user: UserRow, roles: string[]): PublicUser {
 // Two messages would tell an attacker which emails have an account.
 const invalidCredentials = () => new UnauthorizedError("Invalid credentials", "INVALID_CREDENTIALS");
 
+const emailTaken = () => new ConflictError("Email already registered", "EMAIL_TAKEN");
+
 async function issueTokens(user: UserRow, deviceInfo?: string) {
   const accessToken = generateAccessToken(user);
   const refreshToken = generateRefreshToken(user);
@@ -47,13 +49,12 @@ async function issueTokens(user: UserRow, deviceInfo?: string) {
 
 export async function register(data: { name: string; email: string; password: string }) {
   const existing = await userRepository.findByEmail(data.email);
-  if (existing) {
-    throw new ConflictError("Email already registered", "EMAIL_TAKEN");
-  }
+  if (existing) throw emailTaken();
 
   const passwordHash = await hashPassword(data.password);
   // The user gets the default role ("member") in the same transaction.
   const user = await userRepository.createWithDefaultRole({ name: data.name, email: data.email, passwordHash });
+  if (!user) throw emailTaken();
 
   // Emit and continue. The listeners do the side effects; register() does not wait for them.
   appEvents.emit(AUTH_EVENTS.USER_REGISTERED, { id: user.id, email: user.email, tier: user.tier });

@@ -47,12 +47,20 @@ export const rbacRepository = {
     });
   },
 
-  async revokeRole(userId: string, roleId: string) {
-    return prisma.userRole.deleteMany({ where: { userId, roleId } });
-  },
-
-  async countUsersWithRole(roleId: string) {
-    return prisma.userRole.count({ where: { roleId } });
+  /** keepLast: do not remove the role from the last active user that has it. */
+  async revokeRole(userId: string, roleId: string, { keepLast = false } = {}): Promise<"removed" | "not-assigned" | "last"> {
+    return prisma.$transaction(async (tx) => {
+      if (keepLast) {
+        // Lock the role row. Two revokes at the same moment run one after the other, so each one counts
+        // the real number. Without the lock, both can see "2 admins" and both remove one.
+        await tx.$queryRaw`SELECT "id" FROM "Role" WHERE "id" = ${roleId} FOR UPDATE`;
+        const has = await tx.userRole.count({ where: { userId, roleId } });
+        const others = await tx.userRole.count({ where: { roleId, userId: { not: userId }, user: { isActive: true, deletedAt: null } } });
+        if (has && others === 0) return "last";
+      }
+      const { count } = await tx.userRole.deleteMany({ where: { userId, roleId } });
+      return count ? "removed" : "not-assigned";
+    });
   },
 
   // Makes the database match rbac-definition.ts. Safe to run many times (upserts).

@@ -1,6 +1,9 @@
 import { Queue } from "bullmq";
 import { config } from "../lib/config.js";
+import { logger } from "../lib/logger.js";
 import { getCorrelationId } from "../lib/request-context.js";
+import { withTimeout } from "../lib/with-timeout.js";
+import { addJob, QUEUE_TIMEOUT_MS } from "./add-job.js";
 import { queueOptions } from "./connection.js";
 
 export const DOCUMENT_QUEUE = "document-processing";
@@ -27,14 +30,22 @@ export function getDocumentQueue(): Queue<DocumentJobData> {
   return queue;
 }
 
+const jobIdOf = (documentId: string) => `document-${documentId}`;
+
 // The PRODUCER. It adds the job and returns at once: the API does not wait for the work.
-// jobId = the document ID, so two adds for the same document make ONE job (BullMQ ignores
-// a second add with the same ID while the first job is still kept).
+// jobId = the document ID, so two adds for the same document make ONE job.
 export async function queueDocumentForProcessing(documentId: string, userId: string) {
-  const job = await getDocumentQueue().add(
-    "process-document",
-    { documentId, userId, queuedAt: Date.now(), correlationId: getCorrelationId() },
-    { jobId: `document-${documentId}` },
-  );
-  return job.id;
+  const data = { documentId, userId, queuedAt: Date.now(), correlationId: getCorrelationId() };
+  return addJob(getDocumentQueue(), "process-document", data, jobIdOf(documentId));
+}
+
+/** The progress of the job (10 %, 40 %, 100 %). Null: no job, or Redis gives no answer. */
+export async function getDocumentProgress(documentId: string): Promise<number | object | null> {
+  try {
+    const job = await withTimeout(getDocumentQueue().getJob(jobIdOf(documentId)), QUEUE_TIMEOUT_MS);
+    return (job?.progress as number | object | undefined) ?? null;
+  } catch (err) {
+    logger.warn({ event: "queue:progress-failed", documentId, err: (err as Error).message });
+    return null;
+  }
 }

@@ -2,6 +2,7 @@ import { UnrecoverableError } from "bullmq";
 import { logger } from "../lib/logger.js";
 import { ValidationError } from "../lib/errors.js";
 import type { Prisma } from "../generated/prisma/client.js";
+import { queueWebhookEvent } from "../queues/webhook.queue.js";
 import { webhookEventRepository } from "../repositories/webhook-event.repository.js";
 import { userRepository } from "../repositories/user.repository.js";
 import { documentImportedSchema, webhookEventSchema } from "../schemas/webhook.schema.js";
@@ -34,14 +35,13 @@ export async function receiveWebhook(provider: string, rawBody: Buffer) {
     eventType: event.type,
     payload: event as unknown as Prisma.InputJsonValue,
   });
-  // Lazy import: the queue module imports this file (a circular import otherwise).
-  const { queueWebhookEvent } = await import("../queues/webhook.queue.js");
   await queueWebhookEvent(event.id);
   return { duplicate: false };
 }
 
 // Step 2 (in the worker): route the event to its handler.
-export async function handleWebhookEvent(eventType: string, payload: Prisma.JsonValue) {
+// It can run again for the same event (a retry after a crash), so each handler must be idempotent.
+export async function handleWebhookEvent({ id, eventType, payload }: { id: string; eventType: string; payload: Prisma.JsonValue }) {
   const data = (payload as { data?: unknown } | null)?.data;
   switch (eventType) {
     case "document.imported": {
@@ -51,7 +51,7 @@ export async function handleWebhookEvent(eventType: string, payload: Prisma.Json
       if (!parsed.success) throw new UnrecoverableError("Invalid data for document.imported");
       const user = await userRepository.findById(parsed.data.userId);
       if (!user || user.deletedAt) throw new UnrecoverableError("Unknown user in document.imported");
-      await createDocument(parsed.data);
+      await createDocument({ ...parsed.data, sourceEventId: id });
       return;
     }
     default:

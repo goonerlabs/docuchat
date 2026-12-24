@@ -6,7 +6,9 @@ import { z } from "zod";
 const envSchema = z
   .object({
     // Server
-    NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
+    // The SAFE default: with "development", /admin/queues and /metrics are open to everyone. A server
+    // that forgets this variable must be closed, not open. The .env file sets "development" on a PC.
+    NODE_ENV: z.enum(["development", "production", "test"]).default("production"),
     PORT: z.coerce.number().int().positive().default(3000),
 
     // Database

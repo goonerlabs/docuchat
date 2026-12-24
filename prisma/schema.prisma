@@ -177,6 +177,8 @@ model Document {
   error         String?
   chunkCount    Int       @default(0)
   fileSizeBytes Int       @default(0)
+  /// The webhook event that imported this document. Unique: a retry of the event makes no second document.
+  sourceEventId String?   @unique
   /// Soft delete: null = active. The chunks stay, so a restore is possible.
   deletedAt     DateTime?
   deletedBy     String?

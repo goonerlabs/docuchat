@@ -20,6 +20,13 @@ app.get("/bug", () => {
 app.post("/json", (_req, res) => {
   res.json({ ok: true });
 });
+app.get("/items/:id", (_req, res) => {
+  res.json({ ok: true });
+});
+app.get("/upstream", () => {
+  // An error of our own HTTP client: a 404 of ANOTHER server is not a fault of our client.
+  throw Object.assign(new Error("Request failed with status code 404"), { status: 404 });
+});
 app.use(notFoundHandler);
 app.use(errorHandler);
 
@@ -47,6 +54,20 @@ describe("errorHandler", () => {
     const res = await request(app).post("/json").set("Content-Type", "application/json").send("{bad");
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("INVALID_JSON");
+  });
+
+  it("a bad '%' in the URL is a 400, an unknown Content-Encoding is a 415", async () => {
+    const url = await request(app).get("/items/%E0%A4%A");
+    expect(url.status).toBe(400);
+    expect(url.body.error).toEqual({ code: "BAD_REQUEST", message: "Bad Request" });
+
+    const encoding = await request(app).post("/json").set("Content-Encoding", "unknown").set("Content-Type", "application/json").send("{}");
+    expect(encoding.status).toBe(415);
+    expect(encoding.body.error.code).toBe("UNSUPPORTED_MEDIA_TYPE");
+  });
+
+  it("the 404 of another server stays a 500 for our client", async () => {
+    expect((await request(app).get("/upstream")).status).toBe(500);
   });
 
   it("an unknown route is a JSON 404", async () => {

@@ -1,6 +1,6 @@
 import { CACHE_TTL, cacheDel, cacheGetOrSet, cacheKeys } from "../lib/cache.js";
 import { appEvents } from "../lib/events.js";
-import { ConflictError, NotFoundError, UnprocessableError } from "../lib/errors.js";
+import { ConflictError, NotFoundError, ServiceUnavailableError, UnprocessableError } from "../lib/errors.js";
 import { rbacRepository } from "../repositories/rbac.repository.js";
 import { userRepository } from "../repositories/user.repository.js";
 
@@ -24,7 +24,12 @@ export async function getUserPermissions(userId: string): Promise<Set<string>> {
 // hides its errors: a revoked admin could keep the access for up to 5 minutes.)
 // Call this also after a role change that does not go through this service (a script, a seed).
 export async function invalidateUserPermissions(userId: string) {
-  await cacheDel(cacheKeys.permissions(userId));
+  if (await cacheDel(cacheKeys.permissions(userId))) return;
+  // The database change is done, but "success" would be false: the old permissions can still work.
+  throw new ServiceUnavailableError(
+    "The role changed, but the old permissions can stay active for up to 5 minutes. Send the request again.",
+    "PERMISSION_CACHE_UNAVAILABLE",
+  );
 }
 
 export async function listRoles() {
@@ -48,14 +53,14 @@ export async function assignRole(data: { userId: string; roleName: string; assig
   if (!role) throw new UnprocessableError(`Role '${data.roleName}' does not exist`);
 
   await rbacRepository.assignRole({ userId: user.id, roleId: role.id, assignedBy: data.assignedBy });
-  await invalidateUserPermissions(user.id);
-
   // The audit log is a side effect: the listener writes it (events/admin.events.ts).
+  // Before the invalidation, which can fail: the role did change, so the audit must show it.
   appEvents.emit(ADMIN_EVENTS.ROLE_ASSIGNED, {
     targetUserId: user.id,
     roleName: role.name,
     assignedBy: data.assignedBy,
   });
+  await invalidateUserPermissions(user.id);
   return { userId: user.id, roles: await rbacRepository.findRoleNames(user.id) };
 }
 
@@ -65,19 +70,18 @@ export async function revokeRole(data: { userId: string; roleName: string; revok
 
   // Safety rule (not in the lesson): the system must always have one admin.
   // Without it, the last admin can lock everyone out of the admin routes.
-  if (role.name === "admin" && (await rbacRepository.countUsersWithRole(role.id)) <= 1) {
-    const roles = await rbacRepository.findRoleNames(data.userId);
-    if (roles.includes("admin")) throw new ConflictError("Cannot revoke the last admin", "LAST_ADMIN");
+  const result = await rbacRepository.revokeRole(data.userId, role.id, { keepLast: role.name === "admin" });
+  if (result === "last") throw new ConflictError("Cannot revoke the last admin", "LAST_ADMIN");
+  if (result === "removed") {
+    appEvents.emit(ADMIN_EVENTS.ROLE_REVOKED, {
+      targetUserId: data.userId,
+      roleName: role.name,
+      revokedBy: data.revokedBy,
+    });
   }
-
-  const removed = await rbacRepository.revokeRole(data.userId, role.id);
-  if (removed.count === 0) throw new NotFoundError("The user does not have this role");
+  // Also when there was nothing to remove: a second try after a 503 must still clean the cache.
   await invalidateUserPermissions(data.userId);
+  if (result === "not-assigned") throw new NotFoundError("The user does not have this role");
 
-  appEvents.emit(ADMIN_EVENTS.ROLE_REVOKED, {
-    targetUserId: data.userId,
-    roleName: role.name,
-    revokedBy: data.revokedBy,
-  });
   return { userId: data.userId, roles: await rbacRepository.findRoleNames(data.userId) };
 }

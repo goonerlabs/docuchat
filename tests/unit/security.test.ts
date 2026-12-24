@@ -14,6 +14,18 @@ describe("stripHtml / safeText", () => {
     expect(stripHtml("<style>body{}</style>Plain")).toBe("Plain");
   });
 
+  it("keeps normal text that has a '<', '>' or '&'", () => {
+    for (const text of ["I <3 SQL", "a < b && b > c", "1<2", "Tom & Jerry", "x <- y", "5 <"]) {
+      expect(stripHtml(text)).toBe(text);
+    }
+  });
+
+  it("a trick with nested or open tags leaves no '<' that starts a tag", () => {
+    for (const text of ["<<b>script>alert(1)</script>", "<<<b>b>x", "<scr<b>ipt>x", "<img src=x onerror=alert(1)", "<\uE000b>x", "\uE000script>x"]) {
+      expect(stripHtml(text)).not.toMatch(/<[a-z/!?]/i);
+    }
+  });
+
   it("safeText checks the length AFTER the clean-up: only tags = empty = refused", () => {
     expect(safeText(10).safeParse("<b></b>").success).toBe(false);
     expect(safeText(10).safeParse("  <i>Hi</i>  ").data).toBe("Hi");

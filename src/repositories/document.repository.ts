@@ -40,7 +40,7 @@ const listSelect = {
 } satisfies Prisma.DocumentSelect;
 
 export const documentRepository = {
-  async create(data: { userId: string; title: string; filename: string; content: string; fileSizeBytes: number }) {
+  async create(data: { userId: string; title: string; filename: string; content: string; fileSizeBytes: number; sourceEventId?: string }) {
     return prisma.document.create({ data: { ...data, status: "pending" } });
   },
 
@@ -62,6 +62,10 @@ export const documentRepository = {
 
   async findById(id: string) {
     return prisma.document.findUnique({ where: { id } });
+  },
+
+  async findBySourceEvent(sourceEventId: string) {
+    return prisma.document.findUnique({ where: { sourceEventId } });
   },
 
   async list(f: DocumentListFilter) {

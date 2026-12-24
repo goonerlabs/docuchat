@@ -1,9 +1,9 @@
 import { DOC_EVENTS } from "../events/document.events.js";
 import { appEvents } from "../lib/events.js";
-import { NotFoundError, ServiceUnavailableError } from "../lib/errors.js";
-import { logger } from "../lib/logger.js";
+import type { Document } from "../generated/prisma/client.js";
+import { NotFoundError } from "../lib/errors.js";
 import { documentRepository, type DocumentListFilter } from "../repositories/document.repository.js";
-import { getDocumentQueue, queueDocumentForProcessing } from "../queues/document.queue.js";
+import { getDocumentProgress, queueDocumentForProcessing } from "../queues/document.queue.js";
 
 // The Document aggregate: the document is the root, the chunks belong to it.
 // There is no ChunkService: each chunk operation goes through this service.
@@ -29,31 +29,49 @@ async function findOwned(documentId: string, actor: Actor) {
   return doc;
 }
 
-export async function createDocument(data: { userId: string; title: string; content: string }) {
+// The work goes to the queue. The request does not wait for it (202 Accepted).
+// If Redis is down, the document must not stay "pending" for ever: mark it "failed" and say 503.
+async function queueProcessing(doc: { id: string; userId: string }) {
+  try {
+    return await queueDocumentForProcessing(doc.id, doc.userId);
+  } catch (err) {
+    await documentRepository.setStatus(doc.id, "failed", "Could not queue the document for processing");
+    throw err;
+  }
+}
+
+type NewDocument = {
+  userId: string;
+  title: string;
+  content: string;
+  /** The webhook event that sends the document. The same event always gives the same document. */
+  sourceEventId?: string;
+};
+
+export async function createDocument(data: NewDocument) {
+  const known = data.sourceEventId ? await documentRepository.findBySourceEvent(data.sourceEventId) : null;
+  if (known) return continueDocument(known);
+
   const doc = await documentRepository.create({
-    userId: data.userId,
-    title: data.title,
+    ...data,
     filename: slugFilename(data.title),
-    content: data.content,
     fileSizeBytes: Buffer.byteLength(data.content, "utf8"),
   });
+  const jobId = await queueProcessing(doc);
+  appEvents.emit(DOC_EVENTS.CREATED, {
+    userId: doc.userId,
+    documentId: doc.id,
+    title: doc.title,
+    fileSizeBytes: doc.fileSizeBytes,
+  });
+  return { document: toSummary(doc), jobId };
+}
 
-  // The work goes to the queue. The request does not wait for it (202 Accepted).
-  // If Redis is down, the document must not stay "pending" for ever: mark it "failed" and say 503.
-  try {
-    const jobId = await queueDocumentForProcessing(doc.id, data.userId);
-    appEvents.emit(DOC_EVENTS.CREATED, {
-      userId: data.userId,
-      documentId: doc.id,
-      title: doc.title,
-      fileSizeBytes: doc.fileSizeBytes,
-    });
-    return { document: toSummary(doc), jobId };
-  } catch (err) {
-    logger.error({ event: "queue:add-failed", documentId: doc.id, err });
-    await documentRepository.setStatus(doc.id, "failed", "Could not queue the document for processing");
-    throw new ServiceUnavailableError("Document processing is not available. Try again later.", "QUEUE_UNAVAILABLE");
-  }
+// The event stopped after the insert (a crash, or Redis was down). Complete the work of the first attempt.
+async function continueDocument(doc: Document) {
+  if (doc.deletedAt || doc.status === "ready" || doc.status === "processing") return { document: toSummary(doc), jobId: undefined };
+  const pending = doc.status === "pending" ? doc : await documentRepository.setStatus(doc.id, "pending");
+  return { document: toSummary(pending), jobId: await queueProcessing(pending) };
 }
 
 export async function listDocuments(actor: Actor, filter: Omit<DocumentListFilter, "userId">) {
@@ -67,12 +85,9 @@ export async function getDocument(documentId: string, actor: Actor) {
 
 export async function getProcessingStatus(documentId: string, actor: Actor) {
   const doc = await findOwned(documentId, actor);
-  // The progress (10 %, 40 %, 100 %) is on the job in Redis, not in the database.
-  let progress: number | object | null = null;
-  if (doc.status === "pending" || doc.status === "processing") {
-    const job = await getDocumentQueue().getJob(`document-${doc.id}`);
-    progress = (job?.progress as number | object | undefined) ?? null;
-  }
+  // The progress is on the job in Redis, not in the database.
+  const isOpen = doc.status === "pending" || doc.status === "processing";
+  const progress = isOpen ? await getDocumentProgress(doc.id) : null;
   return { status: doc.status, chunkCount: doc.chunkCount, error: doc.error, progress };
 }
 
@@ -93,6 +108,8 @@ export async function restoreDocument(documentId: string, actor: Actor) {
     throw new NotFoundError("Deleted document not found");
   }
   const restored = await documentRepository.restore(doc.id);
+  // Deleted before the worker came to it: the worker skipped it, so it needs a new job.
+  if (restored.status === "pending") await queueProcessing(doc);
   appEvents.emit(DOC_EVENTS.RESTORED, { restoredBy: actor.id, documentId: doc.id });
   return restored;
 }

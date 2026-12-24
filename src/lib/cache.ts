@@ -127,13 +127,17 @@ export async function cacheSet<T>(key: string, value: T, ttlSeconds: number, opt
  * Invalidate one key: delete it AND increase its version.
  * The version stops a race: a request that read the database BEFORE the change, and writes the
  * cache AFTER the delete, writes the old version number, so its value is never used.
+ * Returns false when Redis failed: then the old value can stay until its TTL ends. A caller for which
+ * that is a security problem (permissions) must check the result.
  */
-export async function cacheDel(key: string, versionKey = versionKeyOf(key)) {
+export async function cacheDel(key: string, versionKey = versionKeyOf(key)): Promise<boolean> {
   try {
     await getCacheRedis().multi().del(key).incr(versionKey).expire(versionKey, VERSION_TTL).exec();
+    return true;
   } catch (err) {
     // The database change is done; the TTL removes the old value later. Say it loudly.
     logger.error({ event: "cache:invalidate-failed", key, err: (err as Error).message });
+    return false;
   }
 }
 

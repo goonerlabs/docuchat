@@ -1,5 +1,6 @@
 import { getCacheRedis } from "../lib/cache.js";
 import { logger } from "../lib/logger.js";
+import { withTimeout } from "../lib/with-timeout.js";
 import { healthRepository } from "../repositories/health.repository.js";
 
 // Liveness and readiness (week 4 day 4, lesson 4.3).
@@ -17,21 +18,13 @@ const CHECK_TIMEOUT_MS = 2000;
 // wait for minutes, and the load balancer never gets its answer.
 async function runCheck(name: string, check: Check): Promise<CheckResult> {
   const started = Date.now();
-  let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([
-      check(),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`timeout after ${CHECK_TIMEOUT_MS} ms`)), CHECK_TIMEOUT_MS);
-      }),
-    ]);
+    await withTimeout(check(), CHECK_TIMEOUT_MS);
     return { status: "ok", latencyMs: Date.now() - started };
   } catch (err) {
     // The details go to the LOG, not to the answer: an error text can show hosts and users.
     logger.error({ event: "health:check-failed", check: name, err });
     return { status: "error", latencyMs: Date.now() - started };
-  } finally {
-    clearTimeout(timer);
   }
 }
 

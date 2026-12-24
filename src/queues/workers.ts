@@ -2,7 +2,7 @@ import type { Worker } from "bullmq";
 import { logger } from "../lib/logger.js";
 import { closeRedisConnection } from "./connection.js";
 import { startDocumentWorker } from "./document.worker.js";
-import { startWebhookWorker } from "./webhook.queue.js";
+import { startWebhookWorker } from "./webhook.worker.js";
 
 // Start all the workers. In development the API process runs them (RUN_WORKERS_IN_API=true).
 // In production, run "npm run worker" as a SEPARATE process: heavy document work then cannot

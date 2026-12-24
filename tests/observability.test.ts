@@ -115,12 +115,19 @@ describe("metrics", () => {
     expect(res.text).not.toContain(doc.id);
   });
 
-  it("routeLabel: CUIDs, UUIDs and numbers become placeholders", () => {
-    expect(routeLabel(true, "/api/v1/documents/cm3kq2x8f0000abcd1234efgh/processing-status")).toBe(
+  it("routeLabel: the pattern of the route, so a client cannot make new labels", () => {
+    expect(routeLabel("/:id/processing-status", "/api/v1/documents/cm3kq2x8f0000abcd1234efgh/processing-status")).toBe(
       "/api/v1/documents/:id/processing-status",
     );
-    expect(routeLabel(true, "/x/123e4567-e89b-12d3-a456-426614174000")).toBe("/x/:id");
-    expect(routeLabel(true, "/pages/42")).toBe("/pages/:num");
-    expect(routeLabel(false, "/random/scan/path")).toBe("unmatched");
+    expect(routeLabel("/:id", "/api/v1/documents/junk-1")).toBe("/api/v1/documents/:id");
+    expect(routeLabel("/", "/API/v1/documents/")).toBe("/api/v1/documents");
+    expect(routeLabel(undefined, "/random/scan/path")).toBe("unmatched");
+  });
+
+  it("random IDs in the URL give ONE label", async () => {
+    const s = await registerAndLogin("labels@example.com");
+    await request(app).get("/api/v1/documents/junk-label-1").set(s.auth);
+    await request(app).get("/api/v1/documents/junk-label-2").set(s.auth);
+    expect((await request(app).get("/metrics")).text).not.toContain("junk-label");
   });
 });

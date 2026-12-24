@@ -84,7 +84,8 @@ Then open:
 - `http://localhost:3000/api-docs`: the Swagger UI (`/api-docs.json` = the raw OpenAPI spec)
 - `http://localhost:3000/admin/queues`: Bull Board, the queue dashboard (open in development only)
 
-In production, set `RUN_WORKERS_IN_API=false` and run the workers as their own process:
+In production, set `NODE_ENV=production` (this is also the default), so that Bull Board needs an admin and
+`/metrics` needs its token. Set `RUN_WORKERS_IN_API=false` and run the workers as their own process:
 `npm run build`, then `npm start` (the API) and `npm run start:worker` (the workers).
 
 Make each JWT secret with this command. The two secrets must be different.

@@ -1,5 +1,6 @@
 import type { Queue } from "bullmq";
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from "prom-client";
+import { withTimeout } from "./with-timeout.js";
 
 // Prometheus metrics (week 4 day 4, lesson 4.2). Logs say what happened to ONE request;
 // metrics say what happens to the WHOLE system: rates, percentiles, counts.
@@ -60,6 +61,9 @@ export function registerQueuesForMetrics(get: () => QueueLike[]) {
   queuesForMetrics = get;
 }
 
+// Without a limit, /metrics hangs when Redis is down: then all the other metrics are lost too.
+const QUEUE_COUNT_TIMEOUT_MS = 2000;
+
 export const queueJobs = new Gauge({
   name: "docuchat_queue_jobs",
   help: "Jobs in each queue, by state",
@@ -67,25 +71,30 @@ export const queueJobs = new Gauge({
   registers: [metricsRegistry],
   async collect() {
     this.reset();
-    for (const queue of queuesForMetrics()) {
+    const read = async (queue: QueueLike) => {
       try {
-        const counts = await queue.getJobCounts("waiting", "active", "delayed", "failed");
+        const counts = await withTimeout(queue.getJobCounts("waiting", "active", "delayed", "failed"), QUEUE_COUNT_TIMEOUT_MS);
         for (const [state, n] of Object.entries(counts)) this.set({ queue: queue.name, state }, n);
       } catch {
         // Redis is down: no value for this queue (the readiness check reports the problem).
       }
-    }
+    };
+    await Promise.all(queuesForMetrics().map(read));
   },
 });
 
 // A route label must have FEW values. "/api/v1/documents/cm3k...": one series per document ID
-// (cardinality explosion) fills the memory of Prometheus. So each ID becomes ":id".
-// Our IDs are CUIDs (the lesson's regex catches only UUIDs, so it would explode here).
+// (cardinality explosion) fills the memory of Prometheus. So the label is the PATTERN of the route,
+// "/api/v1/documents/:id". A replace of "things that look like an ID" is not enough: a client can send
+// "/documents/junk-1", "/documents/junk-2", ... and make a new series with each request.
 // A request that matched NO route (a 404 scan of random URLs) gets one label: "unmatched".
-export function routeLabel(matched: boolean, path: string): string {
-  if (!matched) return "unmatched";
-  return path
-    .replace(/\/c[a-z0-9]{20,32}(?=\/|$)/g, "/:id") // CUID
-    .replace(/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=\/|$)/gi, "/:id") // UUID
-    .replace(/\/\d+(?=\/|$)/g, "/:num");
+const segments = (path: string) => path.split("/").filter(Boolean);
+
+/** routePath: the pattern in the router ("/:id"). path: the full request path. The mount path is fixed text. */
+export function routeLabel(routePath: unknown, path: string): string {
+  if (typeof routePath !== "string") return "unmatched";
+  const pattern = segments(routePath);
+  const all = segments(path);
+  const mount = all.slice(0, Math.max(0, all.length - pattern.length)).map((s) => s.toLowerCase()); // Express ignores the case
+  return `/${[...mount, ...pattern].join("/")}`;
 }
